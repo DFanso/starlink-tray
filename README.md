@@ -23,7 +23,9 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
     Wi-Fi clients and software version;
   - active dish / router alerts and Starlink outages;
   - service-line nickname, plan and subscription state.
-- Refreshes every 15 minutes (configurable), when the flyout opens, and on demand.
+- Refreshes every 15 minutes (configurable), when the flyout opens, and on demand. While the
+  flyout is open, dish telemetry is re-fetched every 15 s. That's how often the dish reports;
+  each sample reaches Starlink's API about 30–45 s later, and the flyout shows its age.
 - Only one instance runs; launching it again opens the flyout of the running one.
 
 ## How it gets the data

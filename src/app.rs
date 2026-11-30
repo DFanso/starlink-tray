@@ -67,11 +67,16 @@ impl Snapshot {
     }
 }
 
+/// How often dish telemetry is re-fetched while the popup is open.
+const LIVE_EVERY: Duration = Duration::from_secs(15);
+
 pub struct AppState {
     pub settings: Settings,
     pub data: Snapshot,
     pub status: Status,
     pub busy: bool,
+    /// A live telemetry poll (popup open) is in flight.
+    live_busy: bool,
     pub last_refresh: Option<Instant>,
     pub popup_closed_at: Option<Instant>,
     session: Option<Entity<Session>>,
@@ -99,6 +104,7 @@ impl AppState {
             data: settings::load_cache().unwrap_or_default(),
             status: Status::Ok,
             busy: false,
+            live_busy: false,
             last_refresh: None,
             popup_closed_at: None,
             session: None,
@@ -146,6 +152,21 @@ impl AppState {
                 if this.update(cx, |s, cx| s.poll_tray(cx)).is_err() {
                     break;
                 }
+            }
+        })
+        .detach();
+
+        // While the popup is open, keep dish telemetry live (new samples every 15 s).
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIVE_EVERY).await;
+                let Ok(()) = this.update(cx, |s, cx| {
+                    if s.popup.is_some() {
+                        s.refresh_telemetry(cx);
+                    }
+                }) else {
+                    break;
+                };
             }
         })
         .detach();
@@ -269,6 +290,28 @@ impl AppState {
         .detach();
     }
 
+    /// Re-fetches only dish / router telemetry (cheap; used while the popup is open).
+    pub fn refresh_telemetry(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.live_busy || !matches!(self.status, Status::Ok) {
+            return;
+        }
+        let (Some(session), Some(service)) = (self.session.clone(), self.data.service.clone()) else { return };
+        self.live_busy = true;
+        cx.spawn(async move |this, cx| {
+            let telemetry = starlink::get_telemetry(&session, &service, cx).await;
+            this.update(cx, |s, cx| {
+                s.live_busy = false;
+                if telemetry.is_some() {
+                    s.data.telemetry = telemetry;
+                    s.update_tray();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn open_account(&mut self, cx: &mut Context<Self>) {
         let url = match &self.data.usage {
             Some(u) => format!("{ORIGIN}/account/service-line/{}", u.service_line),
@@ -298,9 +341,11 @@ impl AppState {
         if self.popup_closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
         }
-        // Opening the popup is a good moment to freshen dish status.
+        // Opening the popup is a good moment to freshen everything; at least get live dish data.
         if self.last_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
             self.refresh(cx);
+        } else {
+            self.refresh_telemetry(cx);
         }
         let state = cx.entity();
         cx.defer(move |cx| match Popup::open(state.clone(), cx) {

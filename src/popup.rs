@@ -85,6 +85,15 @@ impl Popup {
         ]);
         #[cfg(windows)]
         win_focus::watch(window, cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             state,
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_48_PNG.to_vec())),
@@ -357,7 +366,15 @@ impl Render for Popup {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(section("DISH", muted))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(section("DISH", muted))
+                                .children(d.reported_at.map(|t| {
+                                    div().text_xs().text_color(muted).child(fmt_age(Utc::now() - t))
+                                })),
+                        )
                         .children(d.software.clone().map(|v| div().text_xs().text_color(muted).child(v))),
                 )
                 .child(
@@ -512,5 +529,15 @@ mod win_focus {
             }
         })
         .detach();
+    }
+}
+
+/// "12 s ago", "4 min ago", "3 h ago".
+fn fmt_age(age: chrono::TimeDelta) -> String {
+    let s = age.num_seconds().max(0);
+    match s {
+        0..60 => format!("{s} s ago"),
+        60..3600 => format!("{} min ago", s / 60),
+        _ => format!("{} h ago", s / 3600),
     }
 }

@@ -117,16 +117,8 @@ pub async fn get_usage(
         Ok(r) => log::warn!("service line: HTTP {}", r.status),
         Err(e) => log::warn!("service line: {e:#}"),
     }
-    if let Some(service) = extras.service.as_ref().filter(|s| !s.device_ids.is_empty()) {
-        let body = service.telemetry_request();
-        match Session::post_json(session, "/api/device-data/cache/v1/telemetry/external", &body, TIMEOUT, cx).await {
-            Ok(r) if r.is_json_ok() => match Telemetry::parse(&r.body) {
-                Ok(t) => extras.telemetry = Some(t),
-                Err(e) => log::warn!("telemetry: {e:#}"),
-            },
-            Ok(r) => log::warn!("telemetry: HTTP {}", r.status),
-            Err(e) => log::warn!("telemetry: {e:#}"),
-        }
+    if let Some(service) = &extras.service {
+        extras.telemetry = get_telemetry(session, service, cx).await;
     }
     if let Ok(r) = Session::fetch(session, "/api/webagg/v1/public/outages", TIMEOUT, cx).await
         && r.is_json_ok()
@@ -135,4 +127,30 @@ pub async fn get_usage(
     }
 
     Ok(Outcome::Data(usage, extras))
+}
+
+/// Latest dish / router telemetry. Starlink takes a sample every 15 s and it reaches this API
+/// roughly 30 s later, so polling more often than every 15 s gains nothing.
+pub async fn get_telemetry(session: &Entity<Session>, service: &ServiceInfo, cx: &mut AsyncApp) -> Option<Telemetry> {
+    if service.device_ids.is_empty() {
+        return None;
+    }
+    let body = service.telemetry_request();
+    match Session::post_json(session, "/api/device-data/cache/v1/telemetry/external", &body, TIMEOUT, cx).await {
+        Ok(r) if r.is_json_ok() => match Telemetry::parse(&r.body) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                log::warn!("telemetry: {e:#}");
+                None
+            }
+        },
+        Ok(r) => {
+            log::warn!("telemetry: HTTP {}", r.status);
+            None
+        }
+        Err(e) => {
+            log::warn!("telemetry: {e:#}");
+            None
+        }
+    }
 }
