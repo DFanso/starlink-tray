@@ -42,7 +42,23 @@ pub struct Tray {
 }
 
 /// On macOS the icon is a template image (the OS tints it) and the usage text sits next to it.
+/// A template keeps only the alpha channel, so while a status dot is showing the icon is drawn in
+/// full colour instead, with the rings in the menu bar's own text colour.
 const MAC: bool = cfg!(target_os = "macos");
+
+/// Whether the macOS menu bar is dark (Dark Mode). `defaults` only runs while a dot is showing.
+#[cfg(target_os = "macos")]
+fn dark_menu_bar() -> bool {
+    std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "Dark")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn dark_menu_bar() -> bool {
+    false
+}
 
 fn light_taskbar() -> bool {
     #[cfg(windows)]
@@ -72,8 +88,21 @@ fn dot(health: Health, status: &Status) -> Option<[u8; 3]> {
     }
 }
 
-fn make_icon(data: &Snapshot, status: &Status, health: Health, show_usage: bool) -> Option<Icon> {
+/// The icon, and whether macOS should draw it as a template.
+fn make_icon(
+    data: &Snapshot,
+    status: &Status,
+    health: Health,
+    show_usage: bool,
+) -> Option<(Icon, bool)> {
     let dot = dot(health, status);
+    let template = MAC && dot.is_none();
+    let mono = match (MAC, template) {
+        (false, _) => None,
+        (true, true) => Some([0, 0, 0]),
+        (true, false) if dark_menu_bar() => Some([255, 255, 255]),
+        (true, false) => Some([0, 0, 0]),
+    };
     let (rgba, w, h) = match (&data.usage, show_usage && !MAC) {
         (Some(u), true) => {
             let label = icon_label(u.total_gb);
@@ -85,9 +114,9 @@ fn make_icon(data: &Snapshot, status: &Status, health: Health, show_usage: bool)
             });
             (rgba, icon::SIZE, icon::SIZE)
         }
-        _ => icon::logo(dot, MAC)?,
+        _ => icon::logo(dot, mono)?,
     };
-    Icon::from_rgba(rgba, w, h).ok()
+    Some((Icon::from_rgba(rgba, w, h).ok()?, template))
 }
 
 impl Tray {
@@ -127,13 +156,21 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_tooltip("Starlink usage")
             .with_menu_on_left_click(false);
-        if let Some(icon) = make_icon(&Snapshot::default(), &Status::Ok, Health::Unknown, false) {
+        if let Some((icon, template)) =
+            make_icon(&Snapshot::default(), &Status::Ok, Health::Unknown, false)
+        {
+            // The templated setters only exist on macOS.
             #[cfg(target_os = "macos")]
             {
-                builder = builder.with_icon_templated(icon);
+                builder = if template {
+                    builder.with_icon_templated(icon)
+                } else {
+                    builder.with_icon(icon)
+                };
             }
             #[cfg(not(target_os = "macos"))]
             {
+                let _ = template;
                 builder = builder.with_icon(icon);
             }
         }
@@ -165,11 +202,16 @@ impl Tray {
         show_usage: bool,
         notify: bool,
     ) {
-        let icon = make_icon(data, status, health, show_usage);
-        #[cfg(target_os = "macos")]
-        let _ = self.icon.set_icon_templated(icon);
-        #[cfg(not(target_os = "macos"))]
-        let _ = self.icon.set_icon(icon);
+        if let Some((icon, template)) = make_icon(data, status, health, show_usage) {
+            #[cfg(target_os = "macos")]
+            let _ = if template {
+                self.icon.set_icon_templated(Some(icon))
+            } else {
+                self.icon.set_icon(Some(icon))
+            };
+            #[cfg(not(target_os = "macos"))]
+            let _ = (template, self.icon.set_icon(Some(icon)));
+        }
 
         let status_line = match status {
             Status::Ok => None,

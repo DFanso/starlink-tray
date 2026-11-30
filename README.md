@@ -95,7 +95,13 @@ cargo build --release
 Requirements:
 
 - **Windows**: the WebView2 runtime (preinstalled on Windows 11).
-- **macOS**: nothing extra.
+- **macOS**: nothing extra. To get a menu-bar app instead of a bare binary, run
+  `scripts/bundle-macos.sh` after the build. It writes `target/release/Starlink Tray.app` (no Dock
+  icon) and a zip of it. Move the app to `/Applications` or `~/Applications`. A downloaded zip
+  isn't notarized, so clear the quarantine flag once:
+  `xattr -dr com.apple.quarantine "/Applications/Starlink Tray.app"`. On first launch, allow
+  **Local Network** access when macOS asks. Without it the dish's live stats and the router ping
+  don't work (System Settings → Privacy & Security → Local Network).
 - **Linux**: X11 or XWayland (WebKitGTK can only embed in X11 windows) and these packages
   (Ubuntu 24.04 names):
 
@@ -137,5 +143,6 @@ XDG autostart).
   or talking to a dish (the sky view still downloads orbit data); it's what the screenshots above
   use.
 - Usage is bucketed by UTC day, like on starlink.com.
-- On macOS the app switches itself to an accessory app, so it has no Dock icon (untested so far:
-  there's no macOS runner yet).
+- On macOS the app switches itself to an accessory app, so it has no Dock icon. The menu-bar icon
+  is a template image (it follows the bar's colour) except while a status dot is showing, when it's
+  drawn in colour so the orange / red dot stays visible.
