@@ -33,16 +33,15 @@ fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 
 /// The Starlink logo as the tray icon, with an optional status dot in the bottom-right corner.
 ///
-/// `template` (macOS menu bar): keep only the bright rings as alpha so the OS can tint them.
-pub fn logo(dot: Option<[u8; 3]>, template: bool) -> Option<(Vec<u8>, u32, u32)> {
+/// `mono` (macOS menu bar): keep only the bright rings as alpha, drawn in that one colour. Black
+/// for a template image (the OS tints it); white or black for a coloured icon, matching the bar.
+pub fn logo(dot: Option<[u8; 3]>, mono: Option<[u8; 3]>) -> Option<(Vec<u8>, u32, u32)> {
     let (mut rgba, w, h) = decode_png(LOGO_32)?;
-    if template {
+    if let Some(ink) = mono {
         for p in rgba.chunks_mut(4) {
             let lum = p[0].max(p[1]).max(p[2]) as u32;
             p[3] = (lum * p[3] as u32 / 255) as u8;
-            p[0] = 0;
-            p[1] = 0;
-            p[2] = 0;
+            p[..3].copy_from_slice(&ink);
         }
     }
     if let Some(color) = dot {
@@ -248,11 +247,25 @@ mod tests {
 
     #[test]
     fn logo_decodes() {
-        let (px, w, h) = logo(Some(WARN), false).expect("logo decodes");
+        let (px, w, h) = logo(Some(WARN), None).expect("logo decodes");
         assert_eq!((w, h), (32, 32));
         assert_eq!(px.len(), 32 * 32 * 4);
-        let (tpl, _, _) = logo(None, true).unwrap();
+        let (tpl, _, _) = logo(None, Some([0, 0, 0])).unwrap();
         assert!(tpl.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0));
+    }
+
+    #[test]
+    fn mono_logo_keeps_the_status_dot_coloured() {
+        // macOS draws the icon in full colour when a status dot is shown: white rings, orange dot.
+        let (px, w, _) = logo(Some(WARN), Some([255, 255, 255])).unwrap();
+        let centre = |x: u32, y: u32| &px[((y * w + x) * 4) as usize..][..4];
+        let r = w as f32 * 0.22;
+        let c = (w as f32 - r - 0.5) as u32;
+        assert_eq!(&centre(c, c)[..3], &WARN);
+        assert!(
+            px.chunks(4)
+                .any(|p| p[..3] == [255, 255, 255] && p[3] > 128)
+        );
     }
 
     #[test]
