@@ -472,7 +472,7 @@ pub(crate) fn sky_tab(
 }
 
 /// A small tag next to `pt`, kept inside `area`.
-fn paint_label(
+pub(crate) fn paint_label(
     window: &mut Window,
     cx: &mut App,
     area: Bounds<Pixels>,

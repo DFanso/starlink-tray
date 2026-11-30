@@ -39,12 +39,16 @@ pub struct Dashboard {
 #[derive(Clone)]
 struct Point {
     label: SharedString,
+    /// Clock time of the sample, for the hover tooltip.
+    at: SharedString,
     value: f64,
 }
 
 #[derive(Clone)]
 struct DayBar {
     label: SharedString,
+    /// e.g. "Sat 29 Nov", for the hover tooltip.
+    date: SharedString,
     gb: f64,
     today: bool,
     future: bool,
@@ -220,8 +224,11 @@ fn series(v: &[f32], buckets: usize) -> Vec<Point> {
         .into_iter()
         .enumerate()
         .map(|(i, value)| {
-            let ago = ((n - i) as f64 * secs_per / 60.0).round() as i64;
+            let secs_ago = (n - i) as f64 * secs_per;
+            let ago = (secs_ago / 60.0).round() as i64;
+            let at = chrono::Local::now() - chrono::Duration::seconds(secs_ago as i64);
             Point {
+                at: at.format("%H:%M:%S").to_string().into(),
                 label: if ago == 0 {
                     "now".into()
                 } else {
@@ -562,6 +569,9 @@ impl Dashboard {
                                 AreaChart::new(down)
                                     .id("dash-down")
                                     .appear(false)
+                                    .name("Download")
+                                    .tooltip_title(|d: &Point| d.at.clone())
+                                    .tooltip_value(|_: &Point, _, v| format!("{v:.1} Mbps").into())
                                     .x(|d: &Point| d.label.clone())
                                     .y(|d: &Point| d.value)
                                     .stroke(accent)
@@ -576,6 +586,9 @@ impl Dashboard {
                                 AreaChart::new(up)
                                     .id("dash-up")
                                     .appear(false)
+                                    .name("Upload")
+                                    .tooltip_title(|d: &Point| d.at.clone())
+                                    .tooltip_value(|_: &Point, _, v| format!("{v:.1} Mbps").into())
                                     .x(|d: &Point| d.label.clone())
                                     .y(|d: &Point| d.value)
                                     .stroke(p.green)
@@ -604,6 +617,9 @@ impl Dashboard {
                                 LineChart::new(lat)
                                     .id("dash-lat")
                                     .appear(false)
+                                    .name("Latency (worst)")
+                                    .tooltip_title(|d: &Point| d.at.clone())
+                                    .tooltip_value(|_: &Point, v| format!("{v:.0} ms").into())
                                     .x(|d: &Point| d.label.clone())
                                     .y(|d: &Point| d.value)
                                     .stroke(warning)
@@ -783,6 +799,10 @@ impl Dashboard {
                         .format("%-d")
                         .to_string()
                         .into(),
+                    date: (u.cycle_start + chrono::Duration::days(i as i64))
+                        .format("%a %-d %b")
+                        .to_string()
+                        .into(),
                     gb: u.daily.get(i).copied().unwrap_or(0.0),
                     today: i == today,
                     future: i > today,
@@ -818,6 +838,21 @@ impl Dashboard {
                         BarChart::new(days)
                             .id("dash-daily")
                             .appear(false)
+                            .name("Data used")
+                            .tooltip_title(|d: &DayBar| {
+                                if d.today {
+                                    format!("{} (today, so far)", d.date).into()
+                                } else {
+                                    d.date.clone()
+                                }
+                            })
+                            .tooltip_value(|d: &DayBar, v| {
+                                if d.future {
+                                    "—".into()
+                                } else {
+                                    crate::usage::fmt_gb(v).into()
+                                }
+                            })
                             .band(|d: &DayBar| d.label.clone())
                             .value(|d: &DayBar| d.gb)
                             .fill(move |d: &DayBar, _, _, _| {

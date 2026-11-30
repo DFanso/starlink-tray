@@ -443,12 +443,30 @@ fn handover_card(
         .max(0.001);
     let (bar_color, line_color): (Hsla, Hsla) = (rgb(0xf472b6).into(), rgb(0x2dd4bf).into());
     let base = p.muted.opacity(0.3);
+    let counts: Vec<(u32, u32)> = order.iter().map(|&o| by_slot[o]).collect();
+    let (fg, card_bg, hover_bg) = (p.fg, p.card, p.muted.opacity(0.12));
 
     let slot_chart = canvas(
-        |_, _, _| (),
-        move |b, _, window, _| {
+        |b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal),
+        move |b, hitbox, window, cx| {
             let n = ours.len() as f32;
             let slot_w = b.size.width / n;
+            // Hovered slot: highlight its column (the label is drawn last, on top).
+            let hovered = hitbox.is_hovered(window).then(|| {
+                let x = window.mouse_position().x - b.origin.x;
+                ((f32::from(x) / f32::from(slot_w)) as usize).min(ours.len() - 1)
+            });
+            if let Some(i) = hovered {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(b.origin.x + slot_w * i as f32, b.origin.y),
+                        size(slot_w, b.size.height),
+                    ),
+                    hover_bg,
+                ));
+                // Keep following the pointer.
+                window.request_animation_frame();
+            }
             let y = |v: f32| b.origin.y + b.size.height * (1.0 - v / y_max);
             window.paint_quad(fill(
                 Bounds::new(
@@ -482,6 +500,21 @@ fn handover_card(
             }
             if let Ok(path) = path.build() {
                 window.paint_path(path, line_color);
+            }
+            if let Some(i) = hovered {
+                let d = i as i32 - 7;
+                let when = match d {
+                    0 => "at the handover".to_string(),
+                    d => format!("{d:+} s from the handover"),
+                };
+                let (lost, seen) = counts[i];
+                let text = format!(
+                    "{when}: loss in {lost} of {seen} s ({:.1}%) · dish drop {:.2}%",
+                    ours[i] * 100.0,
+                    dish[i] * 100.0
+                );
+                let anchor = point(b.origin.x + slot_w * (i as f32 + 0.5), b.origin.y + px(14.));
+                crate::skyview::paint_label(window, cx, b, anchor, text, fg, card_bg);
             }
         },
     )
