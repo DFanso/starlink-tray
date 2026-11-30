@@ -8,6 +8,7 @@ mod dish;
 mod icon;
 mod instance;
 mod netview;
+mod notify;
 mod obstruction;
 mod pinger;
 mod popup;

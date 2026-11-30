@@ -26,6 +26,7 @@ prost = "0.14"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 sgp4 = "2"
+notify-rust = "4"
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"

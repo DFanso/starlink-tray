@@ -398,11 +398,11 @@ impl Render for Dashboard {
                     .zip(live.and(state.local.map.as_ref()).map(|m| m.max_theta_deg));
                 let reset = live.is_some().then(|| {
                     Button::new("sky-reset-map")
-                        .outline()
+                        .primary()
                         .small()
-                        .label("Reset obstruction map")
+                        .label("Find connected satellite")
                         .loading(state.map_reset_busy)
-                        .tooltip("Same as Reset obstruction map in the Starlink app; the dish rebuilds it")
+                        .tooltip("Resets the dish's obstruction map (like Reset obstruction map in the Starlink app); it rebuilds over a few hours")
                         .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.reset_obstruction_map(cx))))
                         .into_any_element()
                 });

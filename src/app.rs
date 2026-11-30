@@ -102,6 +102,7 @@ pub struct AppState {
     pub map_reset_note: Option<Result<chrono::DateTime<Local>, String>>,
     /// Where the last dish-history export went (or why it failed).
     pub export_note: Option<Result<std::path::PathBuf, String>>,
+    notifier: crate::notify::Notifier,
     pub local: dish::Data,
     /// Obstruction map rendered for the popup.
     pub map_image: Option<Arc<Image>>,
@@ -150,6 +151,7 @@ impl AppState {
             map_reset_busy: false,
             map_reset_note: None,
             export_note: None,
+            notifier: Default::default(),
             local: dish::Data::default(),
             map_image: None,
             last_refresh: None,
@@ -231,7 +233,7 @@ impl AppState {
         this.pinger = Some(crate::pinger::Pinger::start());
         this.sky = Some(crate::sky::Tracker::start());
 
-        match Tray::new(this.settings.icon_shows_usage) {
+        match Tray::new(this.settings.icon_shows_usage, this.settings.notifications) {
             Ok(t) => this.tray = Some(t),
             Err(e) => {
                 log::error!("tray icon failed: {e:#}");
@@ -311,6 +313,12 @@ impl AppState {
         this
     }
 
+    fn notify(&self, notes: Vec<crate::notify::Note>) {
+        if self.settings.notifications {
+            notes.into_iter().for_each(crate::notify::show);
+        }
+    }
+
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
             let (health, latency) = self.connection();
@@ -321,6 +329,7 @@ impl AppState {
                 latency,
                 self.busy,
                 self.settings.icon_shows_usage,
+                self.settings.notifications,
             );
         }
     }
@@ -371,6 +380,8 @@ impl AppState {
             sky.slot_maps(*from, *to, before.clone(), after.clone());
         }
         self.local = data;
+        let notes = self.notifier.dish(self.local.live(), Instant::now());
+        self.notify(notes);
         self.update_tray();
         cx.notify();
     }
@@ -440,6 +451,11 @@ impl AppState {
                     }
                     self.update_tray();
                 }
+                TrayAction::ToggleNotifications => {
+                    self.settings.notifications = !self.settings.notifications;
+                    self.settings.save();
+                    self.update_tray();
+                }
                 TrayAction::Quit => cx.quit(),
             }
         }
@@ -485,6 +501,8 @@ impl AppState {
                         }
                         s.data.outage = extras.outage;
                         settings::save_cache(&s.data);
+                        let notes = s.notifier.usage(s.data.usage.as_ref());
+                        s.notify(notes);
                         s.status = Status::Ok;
                         s.sign_in_prompted = false;
                     }

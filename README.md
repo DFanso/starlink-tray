@@ -50,12 +50,19 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
     20 ms probe bursts around each reschedule (:12, :27, :42, :57).
   - **Sky**: every Starlink satellite above the dish, propagated with SGP4 from SpaceX's
     orbit data (via Celestrak, cached for 4 hours), with the obstruction map underneath, a
-    handover countdown and the satellites the dish can use. Hover a satellite for its name. The
+    handover countdown and the satellites the dish can use. Hover a satellite for its name and path; lines show where each usable satellite is heading
+    over the next minute. The
     connected satellite is identified by matching the arc the dish paints into its obstruction
     map during a slot; a dish with a complete map paints nothing new, so the tab offers
-    **Reset obstruction map** (the same as in the Starlink app) to make that work. Needs the
+    **Find connected satellite**, which resets the dish's obstruction map (the same as in the
+    Starlink app) to make that work. Needs the
     dish's location from your account; it never leaves your computer.
   - **Usage**: the cycle's usage, a per-day chart, and speed tests with their history.
+- Desktop notifications (toggle in the tray menu) when Starlink has been down for 15 s or more
+  and when it comes back, for new dish alerts, and at 80 % / 100 % of the data cap on plans
+  that have one.
+- **Export CSV** on the Overview tab saves the dish's last 15 minutes, one row per second, to
+  your Downloads folder.
 - Refreshes every 15 minutes (configurable), when the flyout opens, and on demand.
 - Only one instance runs; launching it again opens the flyout (or, with `--dashboard`, the
   dashboard) of the running one.

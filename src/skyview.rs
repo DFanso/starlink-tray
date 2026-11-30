@@ -391,7 +391,7 @@ pub(crate) fn sky_tab(
                         t.format("%H:%M")
                     ),
                     Some(Err(e)) => format!("Couldn't reset the map: {e}"),
-                    None => "Resetting the dish's obstruction map (as the Starlink app can) makes it paint the connected satellite's path again. The map rebuilds over the next few hours."
+                    None => "This resets the dish's obstruction map (like the Starlink app's Reset obstruction map) so it paints the connected satellite's path again; a match shows up a slot or two later. The map rebuilds over the next few hours."
                         .into(),
                 };
                 let color = if matches!(reset_note, Some(Err(_))) {

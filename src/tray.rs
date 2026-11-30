@@ -22,6 +22,7 @@ pub enum TrayAction {
     SignIn,
     ToggleIconUsage,
     ToggleStartAtLogin,
+    ToggleNotifications,
     Quit,
 }
 
@@ -36,6 +37,7 @@ pub struct Tray {
     sign_in: MenuItem,
     icon_usage: CheckMenuItem,
     start_at_login: CheckMenuItem,
+    notifications: CheckMenuItem,
     quit: MenuItem,
 }
 
@@ -89,7 +91,7 @@ fn make_icon(data: &Snapshot, status: &Status, health: Health, show_usage: bool)
 }
 
 impl Tray {
-    pub fn new(show_usage: bool) -> Result<Self> {
+    pub fn new(show_usage: bool, notify: bool) -> Result<Self> {
         let status = MenuItem::new("Loading…", false, None);
         let show = MenuItem::new("Show usage", true, None);
         let dashboard = MenuItem::new("Open dashboard", true, None);
@@ -100,6 +102,7 @@ impl Tray {
         let icon_usage = CheckMenuItem::new("Show GB on tray icon", !MAC, show_usage && !MAC, None);
         let start_at_login =
             CheckMenuItem::new("Start at login", true, settings::start_at_login(), None);
+        let notifications = CheckMenuItem::new("Notifications", true, notify, None);
         let quit = MenuItem::new("Quit", true, None);
 
         let menu = Menu::new();
@@ -115,6 +118,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &icon_usage,
             &start_at_login,
+            &notifications,
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
@@ -146,6 +150,7 @@ impl Tray {
             sign_in,
             icon_usage,
             start_at_login,
+            notifications,
             quit,
         })
     }
@@ -158,6 +163,7 @@ impl Tray {
         latency: Option<f64>,
         busy: bool,
         show_usage: bool,
+        notify: bool,
     ) {
         let icon = make_icon(data, status, health, show_usage);
         #[cfg(target_os = "macos")]
@@ -225,6 +231,7 @@ impl Tray {
         });
         self.icon_usage.set_checked(show_usage && !MAC);
         self.start_at_login.set_checked(settings::start_at_login());
+        self.notifications.set_checked(notify);
     }
 
     /// Drains pending tray / menu events.
@@ -258,6 +265,8 @@ impl Tray {
                 TrayAction::ToggleIconUsage
             } else if id == self.start_at_login.id() {
                 TrayAction::ToggleStartAtLogin
+            } else if id == self.notifications.id() {
+                TrayAction::ToggleNotifications
             } else if id == self.quit.id() {
                 TrayAction::Quit
             } else {

@@ -20,6 +20,8 @@ pub struct Settings {
     pub service_line: Option<String>,
     /// Draw the GB used on the tray icon instead of the Starlink logo.
     pub icon_shows_usage: bool,
+    /// Desktop notifications for outages, dish alerts and the data cap.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             refresh_minutes: 15,
             service_line: None,
             icon_shows_usage: false,
+            notifications: true,
         }
     }
 }
