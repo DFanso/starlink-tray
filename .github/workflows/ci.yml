@@ -24,14 +24,15 @@ jobs:
             os: macos-latest
             bin: starlink-tray
           - name: linux-x64
-            os: ubuntu-24.04
+            os: [self-hosted, starlink-tray]
             bin: starlink-tray
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
+      # The self-hosted Linux runner (kycdev-starlink-1) has these preinstalled; its user has no sudo.
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
