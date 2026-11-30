@@ -115,13 +115,20 @@ fn build_webview(bridge: &Rc<Bridge>, url: &str, window: &mut Window, cx: &mut A
     })
 }
 
-fn fetch_script(id: u64, path: &str) -> String {
+fn fetch_script(id: u64, path: &str, json_body: Option<&str>) -> String {
     let url = serde_json::to_string(&format!("{ORIGIN}{path}")).unwrap();
+    let extra = match json_body {
+        Some(b) => format!(
+            "method: 'POST', body: {}, headers: {{ accept: 'application/json', 'content-type': 'application/json' }}",
+            serde_json::to_string(b).unwrap()
+        ),
+        None => "headers: { accept: 'application/json' }".to_string(),
+    };
     format!(
         r#"(async () => {{
   let status = 0, body = '';
   try {{
-    const r = await fetch({url}, {{ credentials: 'include', cache: 'no-store', headers: {{ accept: 'application/json' }} }});
+    const r = await fetch({url}, {{ credentials: 'include', cache: 'no-store', {extra} }});
     status = r.status; body = await r.text();
   }} catch (e) {{ body = String(e); }}
   window.ipc.postMessage(JSON.stringify({{ id: {id}, status, body }}));
@@ -231,6 +238,27 @@ impl Session {
 
     /// `fetch()`es `path` (relative to https://starlink.com) inside the page, with cookies.
     pub async fn fetch(this: &Entity<Self>, path: &str, timeout: Duration, cx: &mut AsyncApp) -> Result<FetchResult> {
+        Self::request(this, path, None, timeout, cx).await
+    }
+
+    /// POSTs a JSON body to `path`.
+    pub async fn post_json(
+        this: &Entity<Self>,
+        path: &str,
+        body: &str,
+        timeout: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<FetchResult> {
+        Self::request(this, path, Some(body), timeout, cx).await
+    }
+
+    async fn request(
+        this: &Entity<Self>,
+        path: &str,
+        json_body: Option<&str>,
+        timeout: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<FetchResult> {
         Self::ensure_on_origin(this, cx).await?;
 
         let (tx, rx) = oneshot::channel();
@@ -239,7 +267,7 @@ impl Session {
             let id = s.bridge.next_id.get() + 1;
             s.bridge.next_id.set(id);
             s.bridge.pending.borrow_mut().insert(id, tx);
-            wv.read(cx).raw().evaluate_script(&fetch_script(id, path))?;
+            wv.read(cx).raw().evaluate_script(&fetch_script(id, path, json_body))?;
             Ok(id)
         })?;
 

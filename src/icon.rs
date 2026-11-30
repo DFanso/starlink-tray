@@ -5,6 +5,78 @@ pub const SIZE: u32 = 32;
 
 pub const ACCENT: [u8; 3] = [0x3D, 0x9B, 0xFF];
 pub const WARN: [u8; 3] = [0xFF, 0x9F, 0x1C];
+pub const BAD: [u8; 3] = [0xEF, 0x44, 0x44];
+
+/// starlink.com's favicon (the orbit mark), 32x32.
+const LOGO_32: &[u8] = include_bytes!("../assets/starlink-32.png");
+/// 48x48 version, used in the popup header.
+pub const LOGO_48_PNG: &[u8] = include_bytes!("../assets/starlink-48.png");
+
+fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let (w, h) = (info.width, info.height);
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::GrayscaleAlpha => buf.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        _ => return None,
+    };
+    Some((rgba, w, h))
+}
+
+/// The Starlink logo as the tray icon, with an optional status dot in the bottom-right corner.
+///
+/// `template` (macOS menu bar): keep only the bright rings as alpha so the OS can tint them.
+pub fn logo(dot: Option<[u8; 3]>, template: bool) -> Option<(Vec<u8>, u32, u32)> {
+    let (mut rgba, w, h) = decode_png(LOGO_32)?;
+    if template {
+        for p in rgba.chunks_mut(4) {
+            let lum = p[0].max(p[1]).max(p[2]) as u32;
+            p[3] = (lum * p[3] as u32 / 255) as u8;
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        }
+    }
+    if let Some(color) = dot {
+        draw_dot(&mut rgba, w, h, color);
+    }
+    Some((rgba, w, h))
+}
+
+/// Filled, anti-aliased circle with a dark ring so it reads on any background.
+fn draw_dot(rgba: &mut [u8], w: u32, h: u32, color: [u8; 3]) {
+    let r = w as f32 * 0.22;
+    let (cx, cy) = (w as f32 - r - 0.5, h as f32 - r - 0.5);
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let i = ((y * w + x) * 4) as usize;
+            let (c, a) = if d <= r - 1.5 {
+                (color, 1.0)
+            } else if d <= r - 0.5 {
+                let t = r - 0.5 - d; // 0..1 edge between fill and ring
+                let mix = |a: u8, b: u8| (a as f32 * t + b as f32 * (1.0 - t)) as u8;
+                ([mix(color[0], 20), mix(color[1], 20), mix(color[2], 20)], 1.0)
+            } else if d <= r + 0.5 {
+                ([20, 20, 20], r + 0.5 - d)
+            } else {
+                continue;
+            };
+            let base_a = rgba[i + 3] as f32 / 255.0;
+            let out_a = a + base_a * (1.0 - a);
+            for k in 0..3 {
+                let v = (c[k] as f32 * a + rgba[i + k] as f32 * base_a * (1.0 - a)) / out_a.max(1e-6);
+                rgba[i + k] = v.round() as u8;
+            }
+            rgba[i + 3] = (out_a * 255.0).round() as u8;
+        }
+    }
+}
 
 /// 5x7 glyphs, one byte per row, low 5 bits used (bit 4 = leftmost column).
 fn glyph(c: char) -> Option<[u8; 7]> {
@@ -148,6 +220,15 @@ mod tests {
         assert_eq!(px.len(), (SIZE * SIZE * 4) as usize);
         let inked = px.chunks(4).filter(|p| p[3] > 128).count();
         assert!(inked > 60, "expected visible text, got {inked} opaque pixels");
+    }
+
+    #[test]
+    fn logo_decodes() {
+        let (px, w, h) = logo(Some(WARN), false).expect("logo decodes");
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(px.len(), 32 * 32 * 4);
+        let (tpl, _, _) = logo(None, true).unwrap();
+        assert!(tpl.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0));
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod popup;
 mod session;
 mod settings;
 mod starlink;
+mod status;
 mod tray;
 mod usage;
 
