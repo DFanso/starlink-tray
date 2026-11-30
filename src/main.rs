@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod demo;
 mod icon;
 mod instance;
 mod popup;
@@ -17,10 +18,11 @@ fn main() {
     log::info!("starting {} {}", settings::APP_NAME, env!("CARGO_PKG_VERSION"));
 
     // Only one tray per user: a second launch asks the running one to show its popup.
-    let Some(_instance) = instance::acquire() else {
+    let _instance = if demo::mode().is_some() { None } else { instance::acquire() };
+    if demo::mode().is_none() && _instance.is_none() {
         log::info!("already running; asked the existing instance to show its popup");
         return;
-    };
+    }
 
     // gpui-webview: WebView2 does not render inside DirectComposition windows.
     #[cfg(windows)]

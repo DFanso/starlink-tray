@@ -50,7 +50,11 @@ impl Popup {
             ..Default::default()
         };
         let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
-            gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+            match crate::demo::mode().as_deref() {
+                Some("light") => gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, Some(window), cx),
+                Some("dark") => gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, Some(window), cx),
+                _ => gpui_kit::component::Theme::sync_system_appearance(Some(window), cx),
+            }
             cx.new(|cx| Popup::new(state, window, cx))
         })?;
         cx.activate(true);
@@ -58,8 +62,17 @@ impl Popup {
     }
 
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![
-            cx.observe(&state, |_, _, cx| cx.notify()),
+        let demo = crate::demo::mode().is_some();
+        let mut subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify())];
+        if demo {
+            // Stay open for screenshots.
+            return Self {
+                state,
+                logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_48_PNG.to_vec())),
+                _subscriptions: subscriptions,
+            };
+        }
+        subscriptions.extend([
             // Behave like a flyout: close as soon as focus goes elsewhere.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
@@ -69,7 +82,7 @@ impl Popup {
             cx.observe_window_appearance(window, |_, window, cx| {
                 gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
             }),
-        ];
+        ]);
         #[cfg(windows)]
         win_focus::watch(window, cx);
         Self {

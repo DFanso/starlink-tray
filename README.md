@@ -7,6 +7,13 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
 [`gpui-webview`](https://crates.io/crates/gpui-webview) (wry) and
 [`tray-icon`](https://crates.io/crates/tray-icon).
 
+<p align="center">
+  <img src="docs/popup-dark.png" width="340" alt="Popup in dark mode: data used this cycle, daily chart and dish status">
+  &nbsp;
+  <img src="docs/popup-light.png" width="340" alt="Popup in light mode">
+</p>
+<p align="center"><sub>Demo data (<code>STARLINK_TRAY_DEMO=dark</code> / <code>light</code>)</sub></p>
+
 - Tray icon is the Starlink logo with a status dot: orange when sign-in is needed or the dish
   reports alerts / an outage, red when the dish is offline. **Show GB on tray icon** in the menu
   swaps it for the GB used this cycle (macOS / Linux show the usage as text next to the icon).
@@ -84,6 +91,8 @@ XDG autostart).
 
 ## Notes
 
+- `STARLINK_TRAY_DEMO=1` (or `light` / `dark`) opens the popup with made-up data and no network
+  access; it's what the screenshots above use.
 - Usage is bucketed by UTC day, like on starlink.com.
 - On macOS the app switches itself to an accessory app, so it has no Dock icon (untested so far:
   there's no macOS runner yet).

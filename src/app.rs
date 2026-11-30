@@ -109,6 +109,17 @@ impl AppState {
             sign_in_prompted: false,
         };
 
+        if crate::demo::mode().is_some() {
+            this.data = crate::demo::snapshot();
+            this.last_refresh = Some(Instant::now());
+            let state = cx.entity();
+            cx.defer(move |cx| match Popup::open(state.clone(), cx) {
+                Ok(handle) => state.update(cx, |s, _| s.popup = Some(handle)),
+                Err(e) => log::error!("popup failed: {e:#}"),
+            });
+            return this;
+        }
+
         // The session webview must exist before the tray on Linux: building it initializes GTK,
         // which the tray (libappindicator) needs.
         match Session::open(cx) {
