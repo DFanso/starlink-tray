@@ -72,7 +72,7 @@ pub fn snapshot() -> Snapshot {
             jitter_ms: 4.0,
             down_mbps: 187.4,
             up_mbps: 21.3,
-            bytes: 412_000_000,
+            bytes: Some(412_000_000),
             server: Some("SIN".into()),
         }),
     }

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     popup::Popup,
     session::{self, ORIGIN, Session, SignIn, is_signed_in},
+    dish,
     settings::{self, Settings},
     speedtest::{self, SpeedResult},
     starlink::{self, Ids, Outcome},
@@ -84,6 +85,12 @@ pub struct AppState {
     /// Running speed test, if any.
     pub speed_run: Option<Arc<speedtest::Run>>,
     pub speed_error: Option<String>,
+    /// Local dish API (only reachable on the Starlink network).
+    dish: Option<Arc<dish::Monitor>>,
+    dish_version: u64,
+    pub local: dish::Data,
+    /// Obstruction map rendered for the popup.
+    pub map_image: Option<Arc<Image>>,
     /// A live telemetry poll (popup open) is in flight.
     live_busy: bool,
     pub last_refresh: Option<Instant>,
@@ -91,7 +98,7 @@ pub struct AppState {
     session: Option<Entity<Session>>,
     ids: Ids,
     tray: Option<Tray>,
-    popup: Option<AnyWindowHandle>,
+    pub(crate) popup: Option<AnyWindowHandle>,
     sign_in: Option<WindowHandle<SignIn>>,
     /// The sign-in window was already opened automatically for this "signed out" episode.
     sign_in_prompted: bool,
@@ -116,6 +123,10 @@ impl AppState {
             live_busy: false,
             speed_run: None,
             speed_error: None,
+            dish: None,
+            dish_version: 0,
+            local: dish::Data::default(),
+            map_image: None,
             last_refresh: None,
             popup_closed_at: None,
             session: None,
@@ -147,6 +158,8 @@ impl AppState {
             }
         }
 
+        this.dish = Some(dish::Monitor::start());
+
         match Tray::new(this.settings.icon_shows_usage) {
             Ok(t) => this.tray = Some(t),
             Err(e) => {
@@ -167,12 +180,24 @@ impl AppState {
         })
         .detach();
 
-        // While the popup is open, keep dish telemetry live (new samples every 15 s).
+        // Pick up local dish data as it arrives.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                if this.update(cx, |s, cx| s.sync_dish(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // While the popup is open and the dish isn't reachable locally, keep the account's dish
+        // telemetry fresh (new samples every 15 s).
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LIVE_EVERY).await;
                 let Ok(()) = this.update(cx, |s, cx| {
-                    if s.popup.is_some() {
+                    if s.popup.is_some() && s.local.live().is_none() {
                         s.refresh_telemetry(cx);
                     }
                 }) else {
@@ -209,8 +234,61 @@ impl AppState {
 
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
-            tray.update(&self.data, &self.status, self.busy, self.settings.icon_shows_usage);
+            let (health, latency) = self.connection();
+            tray.update(&self.data, &self.status, health, latency, self.busy, self.settings.icon_shows_usage);
         }
+    }
+
+    fn sync_dish(&mut self, cx: &mut Context<Self>) {
+        let Some(monitor) = self.dish.clone() else { return };
+        monitor.fast.store(self.popup.is_some(), Ordering::Relaxed);
+        let version = monitor.version();
+        if version == self.dish_version {
+            return;
+        }
+        self.dish_version = version;
+        let data = monitor.data();
+        let map_changed = match (&data.map, &self.local.map) {
+            (Some(a), Some(b)) => a.snr != b.snr,
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if map_changed {
+            self.map_image = data
+                .map
+                .as_ref()
+                .map(|m| Arc::new(Image::from_bytes(ImageFormat::Png, crate::obstruction::render_png(m))));
+        }
+        self.local = data;
+        self.update_tray();
+        cx.notify();
+    }
+
+    /// Health and latency, from the dish itself when it's reachable, else from the account API.
+    pub fn connection(&self) -> (Health, Option<f64>) {
+        if let Some(st) = self.local.live() {
+            let health = if st.outage.is_some() {
+                Health::Offline
+            } else if self.data.outage || !st.alerts.is_empty() {
+                Health::Degraded
+            } else {
+                Health::Online
+            };
+            return (health, st.latency_ms);
+        }
+        let latency = self.data.telemetry.as_ref().and_then(|t| t.dish.as_ref()).and_then(|d| d.latency_ms);
+        (self.data.health(), latency)
+    }
+
+    pub fn alerts(&self) -> Vec<String> {
+        match self.local.live() {
+            Some(st) => st.alerts.clone(),
+            None => self.data.alerts(),
+        }
+    }
+
+    /// Whether Starlink's own (router) speed test is likely available.
+    pub fn on_starlink_lan(&self) -> bool {
+        self.local.live().is_some()
     }
 
     fn poll_tray(&mut self, cx: &mut Context<Self>) {
@@ -223,7 +301,7 @@ impl AppState {
                 TrayAction::TogglePopup => self.toggle_popup(cx),
                 TrayAction::Refresh => self.refresh(cx),
                 TrayAction::SpeedTest => {
-                    self.start_speedtest(cx);
+                    self.start_speedtest(false, cx);
                     if self.popup.is_none() {
                         self.toggle_popup(cx);
                     }
@@ -307,10 +385,19 @@ impl AppState {
         .detach();
     }
 
-    pub fn start_speedtest(&mut self, cx: &mut Context<Self>) {
+    /// Runs Starlink's router speed test when on the Starlink network (measures the Starlink link),
+    /// else, or with `this_pc`, the Cloudflare test from this computer.
+    pub fn start_speedtest(&mut self, this_pc: bool, cx: &mut Context<Self>) {
         if self.speed_run.is_some() {
             return;
         }
+        let use_router = !this_pc && self.on_starlink_lan();
+        // Typical latency: median of the last 30 s from the dish.
+        let ping = self.local.history.as_ref().and_then(|h| {
+            let mut v: Vec<f64> = h.latency_ms.iter().rev().take(30).filter(|x| **x > 0.0).map(|x| *x as f64).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            v.get(v.len() / 2).copied()
+        });
         let run = Arc::new(speedtest::Run::default());
         self.speed_run = Some(run.clone());
         self.speed_error = None;
@@ -319,9 +406,20 @@ impl AppState {
         let (tx, mut rx) = futures::channel::oneshot::channel();
         let worker = run.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(speedtest::run(&worker));
+            let result = if use_router {
+                match dish::router_speedtest(&worker, ping) {
+                    Err(e) if e.to_string() != "cancelled" => {
+                        log::warn!("router speed test failed, using Cloudflare: {e:#}");
+                        speedtest::run(&worker)
+                    }
+                    r => r,
+                }
+            } else {
+                speedtest::run(&worker)
+            };
+            let _ = tx.send(result);
         });
-        log::info!("speed test started");
+        log::info!("speed test started ({})", if use_router { "router" } else { "Cloudflare" });
         cx.spawn(async move |this, cx| {
             let result = loop {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
@@ -340,11 +438,11 @@ impl AppState {
                 match result {
                     Ok(r) => {
                         log::info!(
-                            "speed test: down {:.1} up {:.1} Mbps, ping {:.0} ms, {} MB via {:?}",
+                            "speed test: down {:.1} up {:.1} Mbps, ping {:.0} ms, {:?} bytes via {:?}",
                             r.down_mbps,
                             r.up_mbps,
                             r.ping_ms,
-                            r.bytes / 1_000_000,
+                            r.bytes,
                             r.server
                         );
                         s.data.speedtest = Some(r);
@@ -426,6 +524,9 @@ impl AppState {
             self.refresh(cx);
         } else {
             self.refresh_telemetry(cx);
+        }
+        if let Some(monitor) = &self.dish {
+            monitor.fast.store(true, Ordering::Relaxed);
         }
         let state = cx.entity();
         cx.defer(move |cx| match Popup::open(state.clone(), cx) {

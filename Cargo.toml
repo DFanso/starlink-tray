@@ -20,6 +20,10 @@ futures = "0.3"
 auto-launch = "0.6.0"
 png = "0.18"
 ureq = "3"
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+tonic-prost = "0.14"
+prost = "0.14"
+tokio = { version = "1", features = ["rt", "time", "macros"] }
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"

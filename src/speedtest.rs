@@ -73,7 +73,7 @@ impl Run {
     pub fn snapshot(&self) -> Progress {
         self.progress.lock().map(|p| p.clone()).unwrap_or_default()
     }
-    fn set(&self, f: impl FnOnce(&mut Progress)) {
+    pub(crate) fn set(&self, f: impl FnOnce(&mut Progress)) {
         if let Ok(mut p) = self.progress.lock() {
             f(&mut p);
         }
@@ -90,9 +90,9 @@ pub struct SpeedResult {
     pub jitter_ms: f64,
     pub down_mbps: f64,
     pub up_mbps: f64,
-    /// Data used by the test.
-    pub bytes: u64,
-    /// Cloudflare data centre (IATA code), e.g. "SIN".
+    /// Data used by the test, when known.
+    pub bytes: Option<u64>,
+    /// Cloudflare data centre (IATA code, e.g. "SIN"), or "Starlink router".
     pub server: Option<String>,
 }
 
@@ -156,7 +156,7 @@ pub fn run(run: &Run) -> Result<SpeedResult> {
         jitter_ms,
         down_mbps,
         up_mbps,
-        bytes: total.load(Ordering::Relaxed),
+        bytes: Some(total.load(Ordering::Relaxed)),
         server,
     })
 }

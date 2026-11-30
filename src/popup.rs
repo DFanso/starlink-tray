@@ -103,7 +103,10 @@ impl Popup {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, _| s.popup_closed_at = Some(Instant::now()));
+        self.state.update(cx, |s, _| {
+            s.popup_closed_at = Some(Instant::now());
+            s.popup = None;
+        });
         window.remove_window();
     }
 
@@ -173,8 +176,12 @@ impl Render for Popup {
         let data = state.data.clone();
         let status = state.status.clone();
         let updated = if busy { Some("Refreshing…".to_string()) } else { state.updated_label() };
-        let health = data.health();
-        let alerts = data.alerts();
+        let (health, latency) = state.connection();
+        let alerts = state.alerts();
+        let local = state.local.live().cloned();
+        let history = state.local.history.clone().filter(|_| local.is_some());
+        let map_image = state.map_image.clone().filter(|_| local.is_some());
+        let on_lan = state.on_starlink_lan();
         let dish = data.telemetry.as_ref().and_then(|t| t.dish.clone());
         let router = data.telemetry.as_ref().and_then(|t| t.router.clone());
 
@@ -225,7 +232,7 @@ impl Render for Popup {
         let (pill_color, pill_text) = match health {
             Health::Online => (
                 green,
-                match dish.as_ref().and_then(|d| d.latency_ms) {
+                match latency {
                     Some(ms) => format!("Online · {ms:.0} ms"),
                     None => "Online".into(),
                 },
@@ -236,9 +243,10 @@ impl Render for Popup {
             ),
             Health::Offline => (
                 danger,
-                match dish.as_ref().and_then(|d| d.reported_at) {
-                    Some(t) => format!("Offline · last seen {}", t.with_timezone(&Local).format("%b %-d %H:%M")),
-                    None => "Offline".into(),
+                match (&local, dish.as_ref().and_then(|d| d.reported_at)) {
+                    (Some(l), _) => format!("Offline · {}", l.outage.clone().unwrap_or_default()),
+                    (None, Some(t)) => format!("Offline · last seen {}", t.with_timezone(&Local).format("%b %-d %H:%M")),
+                    (None, None) => "Offline".into(),
                 },
             ),
             Health::Unknown => (muted, "Status unknown".into()),
@@ -353,13 +361,35 @@ impl Render for Popup {
             }
         };
 
-        // ── Dish card
-        let dish_card = dish.as_ref().map(|d| {
-            let opt = |v: Option<String>| v.unwrap_or_else(|| "–".into());
-            let throughput = match (d.downlink_mbps, d.uplink_mbps) {
-                (Some(dn), Some(up)) => format!("↓{dn:.1} ↑{up:.1}"),
-                _ => "–".into(),
-            };
+        // ── Dish card: live from the dish when on its network, else the account's telemetry.
+        let opt = |v: Option<String>| v.unwrap_or_else(|| "–".into());
+        let clients = opt(router.as_ref().and_then(|r| r.clients).map(|c| c.to_string()));
+        let view = match (&local, &dish) {
+            (Some(l), _) => Some(DishView {
+                age: "live".into(),
+                software: Some(l.software.clone()),
+                latency: opt(l.latency_ms.map(|v| format!("{v:.0} ms"))),
+                ping_drop: format!("{:.1}%", l.ping_drop * 100.0),
+                obstructed: format!("{:.2}%", l.fraction_obstructed * 100.0),
+                uptime: fmt_duration(l.uptime_s),
+                throughput: format!("↓{:.1} ↑{:.1}", l.down_mbps, l.up_mbps),
+            }),
+            (None, Some(d)) => Some(DishView {
+                age: d.reported_at.map(|t| fmt_age(Utc::now() - t)).unwrap_or_default(),
+                software: d.software.clone(),
+                latency: opt(d.latency_ms.map(|v| format!("{v:.0} ms"))),
+                ping_drop: opt(d.ping_drop.map(|v| format!("{:.1}%", v * 100.0))),
+                obstructed: opt(d.obstruction_pct.map(|v| format!("{v:.3}%"))),
+                uptime: opt(d.uptime_s.map(fmt_duration)),
+                throughput: match (d.downlink_mbps, d.uplink_mbps) {
+                    (Some(dn), Some(up)) => format!("↓{dn:.1} ↑{up:.1}"),
+                    _ => "–".into(),
+                },
+            }),
+            (None, None) => None,
+        };
+        let dish_card = view.map(|v| {
+            let live = local.is_some();
             v_flex()
                 .gap_3()
                 .p_4()
@@ -373,30 +403,131 @@ impl Render for Popup {
                                 .gap_2()
                                 .items_center()
                                 .child(section("DISH", muted))
-                                .children(d.reported_at.map(|t| {
-                                    div().text_xs().text_color(muted).child(fmt_age(Utc::now() - t))
-                                })),
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(if live { green } else { muted })
+                                        .children(live.then(|| div().size(px(6.)).rounded_full().bg(green)))
+                                        .child(v.age),
+                                ),
                         )
-                        .children(d.software.clone().map(|v| div().text_xs().text_color(muted).child(v))),
+                        .children(v.software.map(|v| div().text_xs().text_color(muted).child(v))),
                 )
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(metric(opt(d.latency_ms.map(|v| format!("{v:.0} ms"))), "Latency", fg, muted))
-                        .child(metric(opt(d.ping_drop.map(|v| format!("{:.1}%", v * 100.0))), "Ping drop", fg, muted))
-                        .child(metric(opt(d.obstruction_pct.map(|v| format!("{v:.3}%"))), "Obstructed", fg, muted)),
+                        .child(metric(v.latency, "Latency", fg, muted))
+                        .child(metric(v.ping_drop, "Ping drop", fg, muted))
+                        .child(metric(v.obstructed, "Obstructed", fg, muted)),
                 )
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(metric(opt(d.uptime_s.map(fmt_duration)), "Uptime", fg, muted))
-                        .child(metric(throughput, "Mbps now", fg, muted))
-                        .child(metric(
-                            opt(router.as_ref().and_then(|r| r.clients).map(|c| c.to_string())),
-                            "Wi-Fi clients",
+                        .child(metric(v.uptime, "Uptime", fg, muted))
+                        .child(metric(v.throughput, "Mbps now", fg, muted))
+                        .child(metric(clients.clone(), "Wi-Fi clients", fg, muted)),
+                )
+                .children(history.as_ref().map(|h| {
+                    let down_max = h.down_mbps.iter().copied().fold(0.0f32, f32::max);
+                    let lat: Vec<f32> = h.latency_ms.iter().copied().filter(|x| *x > 0.0).collect();
+                    let lat_max = lat.iter().copied().fold(0.0f32, f32::max);
+                    let lat_avg = if lat.is_empty() { 0.0 } else { lat.iter().sum::<f32>() / lat.len() as f32 };
+                    let drops = h.ping_drop.iter().filter(|x| **x > 0.0).count();
+                    let last_outage = h
+                        .outages
+                        .last()
+                        .filter(|o| Utc::now() - o.start < chrono::Duration::hours(6))
+                        .map(|o| {
+                            format!(
+                                "Last outage {}: {} for {}",
+                                o.start.with_timezone(&Local).format("%H:%M"),
+                                o.cause.to_lowercase(),
+                                fmt_secs(o.duration_s)
+                            )
+                        });
+                    v_flex()
+                        .gap_2()
+                        .child(spark_row(
+                            "Download, 15 min",
+                            format!("peak {:.0} Mbps", down_max),
+                            bucket(&h.down_mbps, 75, Agg::Max),
+                            accent,
                             fg,
                             muted,
-                        )),
+                        ))
+                        .child(spark_row(
+                            "Latency",
+                            format!("avg {lat_avg:.0} · max {lat_max:.0} ms"),
+                            bucket(&h.latency_ms, 75, Agg::Max),
+                            warning,
+                            fg,
+                            muted,
+                        ))
+                        .child(
+                            div().text_xs().text_color(muted).child(match (drops, last_outage) {
+                                (_, Some(o)) => o,
+                                (0, None) => "No dropped pings in the last 15 min".to_string(),
+                                (n, None) => format!("Dropped pings in {n} of the last 900 seconds"),
+                            }),
+                        )
+                }))
+        });
+
+        // ── Obstruction map (local only)
+        let map_card = map_image.zip(local.as_ref()).map(|(image, l)| {
+            let size = px(112.);
+            h_flex()
+                .gap_4()
+                .p_4()
+                .rounded(radius)
+                .bg(card)
+                .items_center()
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().text_xs().text_color(muted).child("N"))
+                        .child(
+                            div()
+                                .size(size)
+                                .rounded_full()
+                                .border_1()
+                                .border_color(muted.opacity(0.4))
+                                .bg(muted.opacity(0.08))
+                                .child(img(image).size(size).rounded_full()),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(section("OBSTRUCTIONS", muted))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(format!("{:.2}% of sky", l.fraction_obstructed * 100.0)),
+                        )
+                        .child(div().text_xs().text_color(if l.currently_obstructed { danger } else { muted }).child(
+                            if l.currently_obstructed { "Obstructed right now" } else { "Clear right now" },
+                        ))
+                        .child(div().text_xs().text_color(muted).child(format!(
+                            "Facing {} · tilt {:.0}°",
+                            compass(l.boresight_az),
+                            90.0 - l.boresight_el
+                        )))
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(h_flex().gap_1().items_center().child(div().size(px(8.)).rounded_full().bg(rgb(0x3884ff))).child("clear"))
+                                .child(h_flex().gap_1().items_center().child(div().size(px(8.)).rounded_full().bg(rgb(0xef4444))).child("blocked")),
+                        ),
                 )
         });
 
@@ -416,8 +547,17 @@ impl Render for Popup {
                     .outline()
                     .small()
                     .label(if last_speed.is_some() { "Run again" } else { "Run" })
-                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.start_speedtest(cx))))
+                    .tooltip(if on_lan { "Starlink's own test, run by the router" } else { "Test this computer's connection via Cloudflare" })
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.start_speedtest(false, cx))))
             };
+            let this_pc = (on_lan && speed_run.is_none()).then(|| {
+                Button::new("speed-pc")
+                    .ghost()
+                    .small()
+                    .label("This PC")
+                    .tooltip("Test this computer's connection (Wi-Fi included) via Cloudflare")
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.start_speedtest(true, cx))))
+            });
             let body = match (&speed_run, &last_speed) {
                 (Some(p), _) => {
                     let pending = |v: Option<String>| v.unwrap_or_else(|| "…".into());
@@ -453,8 +593,15 @@ impl Render for Popup {
                         .into_any_element()
                 }
                 (None, Some(r)) => {
-                    let mut info = vec![format!("Jitter {:.0} ms", r.jitter_ms), format!("used {}", fmt_bytes(r.bytes))];
-                    info.extend(r.server.as_ref().map(|s| format!("Cloudflare {s}")));
+                    let router = r.server.as_deref() == Some("Starlink router");
+                    let mut info = Vec::new();
+                    if router {
+                        info.push("Starlink router".to_string());
+                    } else {
+                        info.push(format!("Jitter {:.0} ms", r.jitter_ms));
+                        info.extend(r.server.as_ref().map(|s| format!("this PC via Cloudflare {s}")));
+                    }
+                    info.extend(r.bytes.map(|b| format!("used {}", fmt_bytes(b))));
                     info.push(if r.at.date_naive() == Local::now().date_naive() {
                         r.at.format("%H:%M").to_string()
                     } else {
@@ -475,7 +622,11 @@ impl Render for Popup {
                 (None, None) => div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Tests this computer's connection against Cloudflare. Uses a few hundred MB of data.")
+                    .child(if on_lan {
+                        "Run uses Starlink's own test on the router (the Starlink link itself). This PC tests this computer via Cloudflare. Each uses a few hundred MB of data."
+                    } else {
+                        "Tests this computer's connection against Cloudflare. Uses a few hundred MB of data."
+                    })
                     .into_any_element(),
             };
             v_flex()
@@ -483,7 +634,13 @@ impl Render for Popup {
                 .p_4()
                 .rounded(radius)
                 .bg(card)
-                .child(h_flex().justify_between().items_center().child(section("SPEED TEST", muted)).child(action))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(section("SPEED TEST", muted))
+                        .child(h_flex().gap_1().children(this_pc).child(action)),
+                )
                 .child(body)
                 .children(
                     speed_error
@@ -574,6 +731,7 @@ impl Render for Popup {
                     .child(status_row)
                     .child(usage_card)
                     .children(dish_card)
+                    .children(map_card)
                     .children(alert_rows)
                     .child(speed_card)
                     .children(footer),
@@ -643,5 +801,75 @@ fn fmt_age(age: chrono::TimeDelta) -> String {
         0..60 => format!("{s} s ago"),
         60..3600 => format!("{} min ago", s / 60),
         _ => format!("{} h ago", s / 3600),
+    }
+}
+
+struct DishView {
+    age: String,
+    software: Option<String>,
+    latency: String,
+    ping_drop: String,
+    obstructed: String,
+    uptime: String,
+    throughput: String,
+}
+
+#[derive(Clone, Copy)]
+enum Agg {
+    Max,
+}
+
+/// Downsamples `v` to at most `n` buckets.
+fn bucket(v: &[f32], n: usize, agg: Agg) -> Vec<f32> {
+    if v.is_empty() {
+        return Vec::new();
+    }
+    let size = v.len().div_ceil(n);
+    v.chunks(size)
+        .map(|c| match agg {
+            Agg::Max => c.iter().copied().fold(0.0, f32::max),
+        })
+        .collect()
+}
+
+/// Label + summary on one line, a bar sparkline below.
+fn spark_row(label: &'static str, summary: String, values: Vec<f32>, color: Hsla, fg: Hsla, muted: Hsla) -> Div {
+    let max = values.iter().copied().fold(0.0f32, f32::max).max(f32::EPSILON);
+    v_flex()
+        .gap_1()
+        .child(
+            h_flex()
+                .justify_between()
+                .text_xs()
+                .child(div().text_color(muted).child(label))
+                .child(div().text_color(fg).child(summary)),
+        )
+        .child(
+            h_flex()
+                .h(px(28.))
+                .items_end()
+                .gap(px(1.))
+                .children(values.into_iter().map(move |v| {
+                    div()
+                        .flex_1()
+                        .h(relative((v / max).max(0.03)))
+                        .rounded_t(px(1.))
+                        .bg(color.opacity(0.85))
+                })),
+        )
+}
+
+/// "N", "NE", ... for an azimuth in degrees (0 = north, clockwise).
+fn compass(az: f64) -> &'static str {
+    const DIRS: [&str; 8] = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+    DIRS[(((az.rem_euclid(360.0) + 22.5) / 45.0) as usize) % 8]
+}
+
+/// "4 s", "2 min", "3 h".
+fn fmt_secs(s: f64) -> String {
+    match s {
+        s if s < 60.0 => format!("{s:.0} s"),
+        s if s < 3600.0 => format!("{:.0} min", s / 60.0),
+        s => format!("{:.0} h", s / 3600.0),
     }
 }

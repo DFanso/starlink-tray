@@ -3,8 +3,10 @@
 
 mod app;
 mod demo;
+mod dish;
 mod icon;
 mod instance;
+mod obstruction;
 mod popup;
 mod session;
 mod settings;

@@ -57,19 +57,19 @@ fn light_taskbar() -> bool {
 }
 
 /// Status dot colour: orange for "needs attention", red for "dish offline".
-fn dot(data: &Snapshot, status: &Status) -> Option<[u8; 3]> {
+fn dot(health: Health, status: &Status) -> Option<[u8; 3]> {
     if matches!(status, Status::SignInRequired) {
         return Some(icon::WARN);
     }
-    match data.health() {
+    match health {
         Health::Offline => Some(icon::BAD),
         Health::Degraded => Some(icon::WARN),
         Health::Online | Health::Unknown => None,
     }
 }
 
-fn make_icon(data: &Snapshot, status: &Status, show_usage: bool) -> Option<Icon> {
-    let dot = dot(data, status);
+fn make_icon(data: &Snapshot, status: &Status, health: Health, show_usage: bool) -> Option<Icon> {
+    let dot = dot(health, status);
     let (rgba, w, h) = match (&data.usage, show_usage && !MAC) {
         (Some(u), true) => {
             let label = icon_label(u.total_gb);
@@ -118,7 +118,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_tooltip("Starlink usage")
             .with_menu_on_left_click(false);
-        if let Some(icon) = make_icon(&Snapshot::default(), &Status::Ok, false) {
+        if let Some(icon) = make_icon(&Snapshot::default(), &Status::Ok, Health::Unknown, false) {
             #[cfg(target_os = "macos")]
             {
                 builder = builder.with_icon_templated(icon);
@@ -133,8 +133,16 @@ impl Tray {
         Ok(Self { icon, status, show, refresh, speedtest, open, sign_in, icon_usage, start_at_login, quit })
     }
 
-    pub fn update(&self, data: &Snapshot, status: &Status, busy: bool, show_usage: bool) {
-        let icon = make_icon(data, status, show_usage);
+    pub fn update(
+        &self,
+        data: &Snapshot,
+        status: &Status,
+        health: Health,
+        latency: Option<f64>,
+        busy: bool,
+        show_usage: bool,
+    ) {
+        let icon = make_icon(data, status, health, show_usage);
         #[cfg(target_os = "macos")]
         let _ = self.icon.set_icon_templated(icon);
         #[cfg(not(target_os = "macos"))]
@@ -145,12 +153,9 @@ impl Tray {
             Status::SignInRequired => Some("Sign-in required".to_string()),
             Status::Error(e) => Some(format!("Couldn't refresh: {e}")),
         };
-        let dish = data.telemetry.as_ref().and_then(|t| t.dish.as_ref());
-        let health = match data.health() {
+        let health = match health {
             Health::Offline => Some("Dish offline".to_string()),
-            Health::Online | Health::Degraded => dish
-                .and_then(|d| d.latency_ms)
-                .map(|ms| format!("Online · {ms:.0} ms")),
+            Health::Online | Health::Degraded => latency.map(|ms| format!("Online · {ms:.0} ms")),
             Health::Unknown => None,
         };
 
