@@ -9,7 +9,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-
 pub const APP_NAME: &str = "starlink-tray";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,13 +24,19 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { refresh_minutes: 15, service_line: None, icon_shows_usage: false }
+        Self {
+            refresh_minutes: 15,
+            service_line: None,
+            icon_shows_usage: false,
+        }
     }
 }
 
 /// Per-user data directory (`%LOCALAPPDATA%`, `~/Library/Application Support`, `~/.local/share`).
 pub fn data_dir() -> PathBuf {
-    let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join(APP_NAME);
+    let dir = dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(APP_NAME);
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -89,12 +94,18 @@ fn auto_launch() -> anyhow::Result<auto_launch::AutoLaunch> {
 }
 
 pub fn start_at_login() -> bool {
-    auto_launch().and_then(|a| Ok(a.is_enabled()?)).unwrap_or(false)
+    auto_launch()
+        .and_then(|a| Ok(a.is_enabled()?))
+        .unwrap_or(false)
 }
 
 pub fn set_start_at_login(enabled: bool) -> anyhow::Result<()> {
     let a = auto_launch()?;
-    if enabled { a.enable()? } else { a.disable()? }
+    if enabled {
+        a.enable()?
+    } else {
+        a.disable()?
+    }
     Ok(())
 }
 
@@ -141,13 +152,18 @@ impl log::Log for FileLogger {
 pub fn init_logging() {
     static LOGGER: OnceLock<FileLogger> = OnceLock::new();
     let path = data_dir().join("log.txt");
-    if fs::metadata(&path).map(|m| m.len() > 1024 * 1024).unwrap_or(false) {
+    if fs::metadata(&path)
+        .map(|m| m.len() > 1024 * 1024)
+        .unwrap_or(false)
+    {
         let _ = fs::remove_file(&path);
     }
     let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(&path) else {
         return;
     };
-    let logger = LOGGER.get_or_init(|| FileLogger { file: Mutex::new(file) });
+    let logger = LOGGER.get_or_init(|| FileLogger {
+        file: Mutex::new(file),
+    });
     if log::set_logger(logger).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);
     }

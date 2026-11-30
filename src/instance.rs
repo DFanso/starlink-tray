@@ -1,52 +1,82 @@
 //! Single-instance guard: the first instance listens on a fixed loopback port; later launches
-//! connect to it (asking it to show its popup) and exit.
+//! connect to it (asking it to show its popup, or the dashboard with `--dashboard`) and exit.
 
 use std::{
     io::{Read as _, Write as _},
-    net::{TcpListener, TcpStream},
-    sync::atomic::{AtomicBool, Ordering},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    sync::atomic::{AtomicU8, Ordering},
     time::Duration,
 };
 
 const PORT: u16 = 47_613;
-const HELLO: &[u8] = b"starlink-tray:show";
+const SHOW: &[u8] = b"starlink-tray:show";
+const DASHBOARD: &[u8] = b"starlink-tray:dashboard";
 
-static SHOW: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Popup = 1,
+    Dashboard = 2,
+}
 
-/// Returns a guard if this is the only instance. Otherwise pings the running one and returns
-/// `None`.
-pub fn acquire() -> Option<TcpListener> {
-    match TcpListener::bind(("127.0.0.1", PORT)) {
+static PENDING: AtomicU8 = AtomicU8::new(0);
+
+/// What this launch asks for (from the command line).
+pub fn requested() -> Request {
+    if std::env::args().any(|a| a == "--dashboard") {
+        Request::Dashboard
+    } else {
+        Request::Popup
+    }
+}
+
+/// Returns a guard if this is the only instance. Otherwise passes `request` to the running one
+/// and returns `None`.
+pub fn acquire(request: Request) -> Option<TcpListener> {
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)) {
         Ok(listener) => {
             let accept = listener.try_clone().ok()?;
             std::thread::spawn(move || {
-                for stream in accept.incoming().flatten() {
-                    let mut stream = stream;
+                for mut stream in accept.incoming().flatten() {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf = [0u8; 32];
-                    if let Ok(n) = stream.read(&mut buf)
-                        && &buf[..n] == HELLO
-                    {
-                        SHOW.store(true, Ordering::SeqCst);
-                    }
+                    let mut buf = [0u8; 64];
+                    let Ok(n) = stream.read(&mut buf) else {
+                        continue;
+                    };
+                    let request = match &buf[..n] {
+                        m if m == SHOW => Request::Popup,
+                        m if m == DASHBOARD => Request::Dashboard,
+                        _ => continue,
+                    };
+                    PENDING.store(request as u8, Ordering::SeqCst);
                 }
             });
             Some(listener)
         }
         Err(_) => {
-            if let Ok(mut s) = TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(2)) {
-                let _ = s.write_all(HELLO);
+            if let Ok(mut s) = TcpStream::connect_timeout(
+                &(Ipv4Addr::LOCALHOST, PORT).into(),
+                Duration::from_secs(2),
+            ) {
+                let _ = s.write_all(if request == Request::Dashboard {
+                    DASHBOARD
+                } else {
+                    SHOW
+                });
                 None
             } else {
                 // Port taken by something else entirely; don't block start-up because of it.
                 log::warn!("instance port {PORT} is busy; skipping single-instance check");
-                TcpListener::bind(("127.0.0.1", 0)).ok()
+                TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()
             }
         }
     }
 }
 
-/// True once after another launch asked us to show the popup.
-pub fn show_requested() -> bool {
-    SHOW.swap(false, Ordering::SeqCst)
+/// A request from another launch, once.
+pub fn take_request() -> Option<Request> {
+    match PENDING.swap(0, Ordering::SeqCst) {
+        1 => Some(Request::Popup),
+        2 => Some(Request::Dashboard),
+        _ => None,
+    }
 }

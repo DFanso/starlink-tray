@@ -11,9 +11,9 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    dish,
     popup::Popup,
     session::{self, ORIGIN, Session, SignIn, is_signed_in},
-    dish,
     settings::{self, Settings},
     speedtest::{self, SpeedResult},
     starlink::{self, Ids, Outcome},
@@ -38,6 +38,9 @@ pub struct Snapshot {
     pub outage: bool,
     #[serde(default)]
     pub speedtest: Option<SpeedResult>,
+    /// Recent speed test results, newest last.
+    #[serde(default)]
+    pub speed_history: Vec<SpeedResult>,
 }
 
 /// Overall connection health, used for the tray dot and the popup status pill.
@@ -56,7 +59,11 @@ impl Snapshot {
             .map(|d| d.alerts.clone())
             .unwrap_or_default()
             .into_iter()
-            .chain(t.and_then(|t| t.router.as_ref()).map(|r| r.alerts.clone()).unwrap_or_default())
+            .chain(
+                t.and_then(|t| t.router.as_ref())
+                    .map(|r| r.alerts.clone())
+                    .unwrap_or_default(),
+            )
             .collect()
     }
 
@@ -88,6 +95,11 @@ pub struct AppState {
     /// Local dish API (only reachable on the Starlink network).
     dish: Option<Arc<dish::Monitor>>,
     dish_version: u64,
+    pub pinger: Option<Arc<crate::pinger::Pinger>>,
+    pub sky: Option<Arc<crate::sky::Tracker>>,
+    /// Obstruction-map reset in flight, and the outcome of the last one.
+    pub map_reset_busy: bool,
+    pub map_reset_note: Option<Result<chrono::DateTime<Local>, String>>,
     pub local: dish::Data,
     /// Obstruction map rendered for the popup.
     pub map_image: Option<Arc<Image>>,
@@ -99,6 +111,7 @@ pub struct AppState {
     ids: Ids,
     tray: Option<Tray>,
     pub(crate) popup: Option<AnyWindowHandle>,
+    pub(crate) dashboard: Option<AnyWindowHandle>,
     sign_in: Option<WindowHandle<SignIn>>,
     /// The sign-in window was already opened automatically for this "signed out" episode.
     sign_in_prompted: bool,
@@ -111,7 +124,12 @@ impl gpui_kit::Global for Global {}
 impl AppState {
     pub fn start(cx: &mut App) {
         let state = cx.new(AppState::new);
-        cx.set_global(Global(state));
+        cx.set_global(Global(state.clone()));
+        if crate::demo::mode().is_none()
+            && crate::instance::requested() == crate::instance::Request::Dashboard
+        {
+            state.update(cx, |s, cx| s.open_dashboard(cx));
+        }
     }
 
     fn new(cx: &mut Context<Self>) -> Self {
@@ -125,6 +143,10 @@ impl AppState {
             speed_error: None,
             dish: None,
             dish_version: 0,
+            pinger: None,
+            sky: None,
+            map_reset_busy: false,
+            map_reset_note: None,
             local: dish::Data::default(),
             map_image: None,
             last_refresh: None,
@@ -133,6 +155,7 @@ impl AppState {
             ids: Ids::default(),
             tray: None,
             popup: None,
+            dashboard: None,
             sign_in: None,
             sign_in_prompted: false,
         };
@@ -159,6 +182,8 @@ impl AppState {
         }
 
         this.dish = Some(dish::Monitor::start());
+        this.pinger = Some(crate::pinger::Pinger::start());
+        this.sky = Some(crate::sky::Tracker::start());
 
         match Tray::new(this.settings.icon_shows_usage) {
             Ok(t) => this.tray = Some(t),
@@ -172,7 +197,9 @@ impl AppState {
         // Tray / menu events arrive on global channels; drain them on the UI thread.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(120)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
                 if this.update(cx, |s, cx| s.poll_tray(cx)).is_err() {
                     break;
                 }
@@ -183,7 +210,9 @@ impl AppState {
         // Pick up local dish data as it arrives.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 if this.update(cx, |s, cx| s.sync_dish(cx)).is_err() {
                     break;
                 }
@@ -210,10 +239,14 @@ impl AppState {
         // Periodic refresh (first one shortly after start-up). Also re-renders the tray every
         // minute so "online" / cycle progress stay current between refreshes.
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
             let _ = this.update(cx, |s, cx| s.refresh(cx));
             loop {
-                cx.background_executor().timer(Duration::from_secs(60)).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
                 let Ok(()) = this.update(cx, |s, cx| {
                     let every = Duration::from_secs(s.settings.refresh_minutes.max(1) * 60);
                     if s.last_refresh.is_none_or(|t| t.elapsed() >= every) {
@@ -235,13 +268,41 @@ impl AppState {
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
             let (health, latency) = self.connection();
-            tray.update(&self.data, &self.status, health, latency, self.busy, self.settings.icon_shows_usage);
+            tray.update(
+                &self.data,
+                &self.status,
+                health,
+                latency,
+                self.busy,
+                self.settings.icon_shows_usage,
+            );
         }
     }
 
     fn sync_dish(&mut self, cx: &mut Context<Self>) {
-        let Some(monitor) = self.dish.clone() else { return };
-        monitor.fast.store(self.popup.is_some(), Ordering::Relaxed);
+        if let Some(pinger) = &self.pinger {
+            pinger
+                .fast
+                .store(self.dashboard.is_some(), Ordering::Relaxed);
+        }
+        if let Some(sky) = &self.sky {
+            sky.active
+                .store(self.dashboard.is_some(), Ordering::Relaxed);
+            sky.set_observer(self.data.service.as_ref().and_then(|s| s.location).map(
+                |(lat, lon)| crate::sky::Observer {
+                    lat,
+                    lon,
+                    alt_km: 0.0,
+                },
+            ));
+        }
+        let Some(monitor) = self.dish.clone() else {
+            return;
+        };
+        monitor.fast.store(
+            self.popup.is_some() || self.dashboard.is_some(),
+            Ordering::Relaxed,
+        );
         let version = monitor.version();
         if version == self.dish_version {
             return;
@@ -253,10 +314,15 @@ impl AppState {
             (a, b) => a.is_some() != b.is_some(),
         };
         if map_changed {
-            self.map_image = data
-                .map
-                .as_ref()
-                .map(|m| Arc::new(Image::from_bytes(ImageFormat::Png, crate::obstruction::render_png(m))));
+            self.map_image = data.map.as_ref().map(|m| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    crate::obstruction::render_png(m),
+                ))
+            });
+        }
+        if let (Some(sky), Some((from, to, before, after))) = (&self.sky, &data.slot_pair) {
+            sky.slot_maps(*from, *to, before.clone(), after.clone());
         }
         self.local = data;
         self.update_tray();
@@ -275,7 +341,12 @@ impl AppState {
             };
             return (health, st.latency_ms);
         }
-        let latency = self.data.telemetry.as_ref().and_then(|t| t.dish.as_ref()).and_then(|d| d.latency_ms);
+        let latency = self
+            .data
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.dish.as_ref())
+            .and_then(|d| d.latency_ms);
         (self.data.health(), latency)
     }
 
@@ -292,14 +363,17 @@ impl AppState {
     }
 
     fn poll_tray(&mut self, cx: &mut Context<Self>) {
-        if crate::instance::show_requested() && self.popup.is_none() {
-            self.toggle_popup(cx);
+        match crate::instance::take_request() {
+            Some(crate::instance::Request::Popup) if self.popup.is_none() => self.toggle_popup(cx),
+            Some(crate::instance::Request::Dashboard) => self.open_dashboard(cx),
+            _ => {}
         }
         let Some(tray) = &self.tray else { return };
         for action in tray.poll() {
             match action {
                 TrayAction::TogglePopup => self.toggle_popup(cx),
                 TrayAction::Refresh => self.refresh(cx),
+                TrayAction::Dashboard => self.open_dashboard(cx),
                 TrayAction::SpeedTest => {
                     self.start_speedtest(false, cx);
                     if self.popup.is_none() {
@@ -326,7 +400,9 @@ impl AppState {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else { return };
+        let Some(session) = self.session.clone() else {
+            return;
+        };
         if self.busy {
             return;
         }
@@ -347,7 +423,11 @@ impl AppState {
                         log::info!(
                             "usage {:.1} GB; dish online: {:?}",
                             usage.total_gb,
-                            extras.telemetry.as_ref().and_then(|t| t.dish.as_ref()).map(|d| d.online())
+                            extras
+                                .telemetry
+                                .as_ref()
+                                .and_then(|t| t.dish.as_ref())
+                                .map(|d| d.online())
                         );
                         s.data.usage = Some(usage);
                         // Keep previous telemetry / service info if this round failed to get them.
@@ -394,7 +474,14 @@ impl AppState {
         let use_router = !this_pc && self.on_starlink_lan();
         // Typical latency: median of the last 30 s from the dish.
         let ping = self.local.history.as_ref().and_then(|h| {
-            let mut v: Vec<f64> = h.latency_ms.iter().rev().take(30).filter(|x| **x > 0.0).map(|x| *x as f64).collect();
+            let mut v: Vec<f64> = h
+                .latency_ms
+                .iter()
+                .rev()
+                .take(30)
+                .filter(|x| **x > 0.0)
+                .map(|x| *x as f64)
+                .collect();
             v.sort_by(|a, b| a.total_cmp(b));
             v.get(v.len() / 2).copied()
         });
@@ -419,7 +506,10 @@ impl AppState {
             };
             let _ = tx.send(result);
         });
-        log::info!("speed test started ({})", if use_router { "router" } else { "Cloudflare" });
+        log::info!(
+            "speed test started ({})",
+            if use_router { "router" } else { "Cloudflare" }
+        );
         cx.spawn(async move |this, cx| {
             let result = loop {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
@@ -445,6 +535,9 @@ impl AppState {
                             r.bytes,
                             r.server
                         );
+                        s.data.speed_history.push(r.clone());
+                        let excess = s.data.speed_history.len().saturating_sub(50);
+                        s.data.speed_history.drain(..excess);
                         s.data.speedtest = Some(r);
                         settings::save_cache(&s.data);
                         s.update_tray();
@@ -473,7 +566,10 @@ impl AppState {
         if self.busy || self.live_busy || !matches!(self.status, Status::Ok) {
             return;
         }
-        let (Some(session), Some(service)) = (self.session.clone(), self.data.service.clone()) else { return };
+        let (Some(session), Some(service)) = (self.session.clone(), self.data.service.clone())
+        else {
+            return;
+        };
         self.live_busy = true;
         cx.spawn(async move |this, cx| {
             let telemetry = starlink::get_telemetry(&session, &service, cx).await;
@@ -488,6 +584,55 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    /// Resets the dish's obstruction map so it paints fresh arcs again, which is what lets the sky
+    /// view identify the satellite the dish is connected to. Only ever done on the user's request.
+    pub fn reset_obstruction_map(&mut self, cx: &mut Context<Self>) {
+        if self.map_reset_busy {
+            return;
+        }
+        self.map_reset_busy = true;
+        cx.notify();
+        let task = cx.background_spawn(async move { dish::clear_obstruction_map() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.map_reset_busy = false;
+                s.map_reset_note = Some(match result {
+                    Ok(()) => {
+                        log::info!("dish obstruction map reset");
+                        Ok(Local::now())
+                    }
+                    Err(e) => {
+                        log::warn!("reset obstruction map: {e:#}");
+                        Err(format!("{e:#}"))
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_dashboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.dashboard
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        if let Some(monitor) = &self.dish {
+            monitor.fast.store(true, Ordering::Relaxed);
+        }
+        let state = cx.entity();
+        cx.defer(
+            move |cx| match crate::dashboard::Dashboard::open(state.clone(), cx) {
+                Ok(handle) => state.update(cx, |s, _| s.dashboard = Some(handle)),
+                Err(e) => log::error!("dashboard failed: {e:#}"),
+            },
+        );
     }
 
     pub fn open_account(&mut self, cx: &mut Context<Self>) {
@@ -510,17 +655,25 @@ impl AppState {
 
     fn toggle_popup(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.popup.take()
-            && handle.update(cx, |_, window, _| window.remove_window()).is_ok()
+            && handle
+                .update(cx, |_, window, _| window.remove_window())
+                .is_ok()
         {
             return;
         }
         // On Windows clicking the tray icon first deactivates (and so closes) the popup; don't
         // immediately reopen it from that same click.
-        if self.popup_closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+        if self
+            .popup_closed_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
             return;
         }
         // Opening the popup is a good moment to freshen everything; at least get live dish data.
-        if self.last_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+        if self
+            .last_refresh
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(120))
+        {
             self.refresh(cx);
         } else {
             self.refresh_telemetry(cx);
@@ -537,7 +690,9 @@ impl AppState {
 
     pub fn open_sign_in(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.sign_in
-            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
         {
             return;
         }
@@ -558,12 +713,21 @@ impl AppState {
                     if !url.starts_with(&format!("{ORIGIN}/account")) {
                         continue;
                     }
-                    let Some(session) = state.read_with(cx, |s, _| s.session.clone()) else { break };
-                    cx.background_executor().timer(Duration::from_millis(1500)).await;
-                    let signed_in = Session::fetch(&session, "/api/auth/auth/user", Duration::from_secs(10), cx)
-                        .await
-                        .map(|r| is_signed_in(&r))
-                        .unwrap_or(false);
+                    let Some(session) = state.read_with(cx, |s, _| s.session.clone()) else {
+                        break;
+                    };
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1500))
+                        .await;
+                    let signed_in = Session::fetch(
+                        &session,
+                        "/api/auth/auth/user",
+                        Duration::from_secs(10),
+                        cx,
+                    )
+                    .await
+                    .map(|r| is_signed_in(&r))
+                    .unwrap_or(false);
                     if signed_in {
                         log::info!("signed in");
                         let _ = handle.update(cx, |_, window, _| window.remove_window());

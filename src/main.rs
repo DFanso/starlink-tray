@@ -2,14 +2,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod dashboard;
 mod demo;
 mod dish;
 mod icon;
 mod instance;
+mod netview;
 mod obstruction;
+mod pinger;
 mod popup;
 mod session;
 mod settings;
+mod sky;
+mod skyview;
 mod speedtest;
 mod starlink;
 mod status;
@@ -18,12 +23,20 @@ mod usage;
 
 fn main() {
     settings::init_logging();
-    log::info!("starting {} {}", settings::APP_NAME, env!("CARGO_PKG_VERSION"));
+    log::info!(
+        "starting {} {}",
+        settings::APP_NAME,
+        env!("CARGO_PKG_VERSION")
+    );
 
     // Only one tray per user: a second launch asks the running one to show its popup.
-    let _instance = if demo::mode().is_some() { None } else { instance::acquire() };
+    let _instance = if demo::mode().is_some() {
+        None
+    } else {
+        instance::acquire(instance::requested())
+    };
     if demo::mode().is_none() && _instance.is_none() {
-        log::info!("already running; asked the existing instance to show its popup");
+        log::info!("already running; passed the request to the running instance");
         return;
     }
 
@@ -53,6 +66,7 @@ fn hide_dock_icon() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        NSApplication::sharedApplication(mtm)
+            .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     }
 }

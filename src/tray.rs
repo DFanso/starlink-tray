@@ -15,6 +15,7 @@ use crate::{
 
 pub enum TrayAction {
     TogglePopup,
+    Dashboard,
     Refresh,
     SpeedTest,
     OpenAccount,
@@ -28,6 +29,7 @@ pub struct Tray {
     icon: TrayIcon,
     status: MenuItem,
     show: MenuItem,
+    dashboard: MenuItem,
     refresh: MenuItem,
     speedtest: MenuItem,
     open: MenuItem,
@@ -90,12 +92,14 @@ impl Tray {
     pub fn new(show_usage: bool) -> Result<Self> {
         let status = MenuItem::new("Loading…", false, None);
         let show = MenuItem::new("Show usage", true, None);
+        let dashboard = MenuItem::new("Open dashboard", true, None);
         let refresh = MenuItem::new("Refresh now", true, None);
         let speedtest = MenuItem::new("Run speed test", true, None);
         let open = MenuItem::new("Open Starlink account", true, None);
         let sign_in = MenuItem::new("Sign in / switch account…", true, None);
         let icon_usage = CheckMenuItem::new("Show GB on tray icon", !MAC, show_usage && !MAC, None);
-        let start_at_login = CheckMenuItem::new("Start at login", true, settings::start_at_login(), None);
+        let start_at_login =
+            CheckMenuItem::new("Start at login", true, settings::start_at_login(), None);
         let quit = MenuItem::new("Quit", true, None);
 
         let menu = Menu::new();
@@ -103,6 +107,7 @@ impl Tray {
             &status,
             &PredefinedMenuItem::separator(),
             &show,
+            &dashboard,
             &refresh,
             &speedtest,
             &open,
@@ -130,7 +135,19 @@ impl Tray {
         }
         let icon = builder.build()?;
 
-        Ok(Self { icon, status, show, refresh, speedtest, open, sign_in, icon_usage, start_at_login, quit })
+        Ok(Self {
+            icon,
+            status,
+            show,
+            dashboard,
+            refresh,
+            speedtest,
+            open,
+            sign_in,
+            icon_usage,
+            start_at_login,
+            quit,
+        })
     }
 
     pub fn update(
@@ -174,7 +191,11 @@ impl Tray {
                 let left = u.days_left().ceil() as i64;
                 let mut lines = vec![
                     format!("Starlink: {} this cycle", fmt_gb(u.total_gb)),
-                    format!("Today {} · {left} day{} left", fmt_gb(u.today_gb()), if left == 1 { "" } else { "s" }),
+                    format!(
+                        "Today {} · {left} day{} left",
+                        fmt_gb(u.today_gb()),
+                        if left == 1 { "" } else { "s" }
+                    ),
                 ];
                 lines.extend(health.clone());
                 lines.extend(status_line.clone());
@@ -182,7 +203,11 @@ impl Tray {
             }
             None => format!(
                 "Starlink usage\n{}",
-                status_line.clone().unwrap_or_else(|| if busy { "Loading…".into() } else { "No data yet".into() })
+                status_line.clone().unwrap_or_else(|| if busy {
+                    "Loading…".into()
+                } else {
+                    "No data yet".into()
+                })
             ),
         };
         // Windows limits tooltips to 127 characters.
@@ -191,7 +216,11 @@ impl Tray {
 
         self.status.set_text(match (&data.usage, status_line) {
             (_, Some(s)) => s,
-            (Some(u), None) => format!("{} used · {}", fmt_gb(u.total_gb), health.unwrap_or_else(|| "updated".into())),
+            (Some(u), None) => format!(
+                "{} used · {}",
+                fmt_gb(u.total_gb),
+                health.unwrap_or_else(|| "updated".into())
+            ),
             (None, None) => "Loading…".into(),
         });
         self.icon_usage.set_checked(show_usage && !MAC);
@@ -215,6 +244,8 @@ impl Tray {
             let id = event.id();
             let action = if id == self.show.id() {
                 TrayAction::TogglePopup
+            } else if id == self.dashboard.id() {
+                TrayAction::Dashboard
             } else if id == self.refresh.id() {
                 TrayAction::Refresh
             } else if id == self.speedtest.id() {

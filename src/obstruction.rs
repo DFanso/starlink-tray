@@ -17,7 +17,9 @@ pub fn render_rgba(map: &ObstructionMap) -> Vec<u8> {
         let t = v.clamp(0.0, 1.0);
         // Anything not clearly clear reads as an obstruction.
         let k = ((t - 0.2) / 0.7).clamp(0.0, 1.0);
-        let c: Vec<u8> = (0..3).map(|i| (BLOCKED[i] + (CLEAR[i] - BLOCKED[i]) * k).round() as u8).collect();
+        let c: Vec<u8> = (0..3)
+            .map(|i| (BLOCKED[i] + (CLEAR[i] - BLOCKED[i]) * k).round() as u8)
+            .collect();
         out.extend_from_slice(&[c[0], c[1], c[2], 255]);
     }
     out
@@ -43,7 +45,12 @@ mod tests {
 
     #[test]
     fn colours_cells() {
-        let map = ObstructionMap { rows: 1, cols: 3, snr: vec![-1.0, 0.0, 1.0], max_theta_deg: 80.0 };
+        let map = ObstructionMap {
+            rows: 1,
+            cols: 3,
+            snr: vec![-1.0, 0.0, 1.0],
+            max_theta_deg: 80.0,
+        };
         let px = render_rgba(&map);
         assert_eq!(&px[0..4], &[0, 0, 0, 0]);
         assert_eq!(&px[4..8], &[239, 68, 68, 255]);

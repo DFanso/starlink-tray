@@ -25,7 +25,7 @@ mod pb {
 
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct Request {
-        #[prost(oneof = "request::Kind", tags = "1004, 1007, 1027, 1028, 2008")]
+        #[prost(oneof = "request::Kind", tags = "1004, 1007, 1027, 1028, 2008, 2017")]
         pub kind: Option<request::Kind>,
     }
     pub mod request {
@@ -41,12 +41,14 @@ mod pb {
             GetSpeedtestStatus(super::Empty),
             #[prost(message, tag = "2008")]
             DishGetObstructionMap(super::Empty),
+            #[prost(message, tag = "2017")]
+            DishClearObstructionMap(super::Empty),
         }
     }
 
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct Response {
-        #[prost(oneof = "response::Kind", tags = "1027, 1028, 2004, 2006, 2008")]
+        #[prost(oneof = "response::Kind", tags = "1027, 1028, 2004, 2006, 2008, 2015")]
         pub kind: Option<response::Kind>,
     }
     pub mod response {
@@ -62,6 +64,8 @@ mod pb {
             DishGetHistory(super::DishGetHistoryResponse),
             #[prost(message, tag = "2008")]
             DishGetObstructionMap(super::DishGetObstructionMapResponse),
+            #[prost(message, tag = "2015")]
+            DishClearObstructionMap(super::Empty),
         }
     }
 
@@ -231,6 +235,7 @@ mod pb {
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub at: Option<DateTime<Utc>>,
+    pub hardware: String,
     pub software: String,
     pub uptime_s: u64,
     pub down_mbps: f64,
@@ -247,6 +252,10 @@ pub struct Status {
     pub alerts: Vec<String>,
     /// Cause of the current outage, if any.
     pub outage: Option<String>,
+    pub eth_speed_mbps: i32,
+    pub gps_sats: u32,
+    pub gps_valid: bool,
+    pub snr_ok: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -262,6 +271,9 @@ pub struct History {
     pub latency_ms: Vec<f32>,
     pub ping_drop: Vec<f32>,
     pub down_mbps: Vec<f32>,
+    pub up_mbps: Vec<f32>,
+    /// Power draw, W.
+    pub power_w: Vec<f32>,
     /// Recent outages, newest last.
     pub outages: Vec<Outage>,
 }
@@ -273,7 +285,6 @@ pub struct ObstructionMap {
     /// Row-major; -1 = no data, 0 = obstructed … 1 = clear. Polar projection with the zenith in
     /// the centre and north up, out to `max_theta_deg` from the zenith.
     pub snr: Vec<f32>,
-    #[allow(dead_code)] // for the sky view
     pub max_theta_deg: f32,
 }
 
@@ -282,6 +293,8 @@ pub struct Data {
     pub status: Option<Status>,
     pub history: Option<History>,
     pub map: Option<ObstructionMap>,
+    /// Obstruction maps taken at the start of the previous and the current 15 s slot.
+    pub slot_pair: Option<(DateTime<Utc>, DateTime<Utc>, ObstructionMap, ObstructionMap)>,
     /// Last error talking to the dish (e.g. not on a Starlink network).
     pub error: Option<String>,
 }
@@ -289,7 +302,9 @@ pub struct Data {
 impl Data {
     /// Status that's recent enough to trust as "live".
     pub fn live(&self) -> Option<&Status> {
-        self.status.as_ref().filter(|s| s.at.is_some_and(|t| Utc::now() - t < chrono::Duration::seconds(30)))
+        self.status.as_ref().filter(|s| {
+            s.at.is_some_and(|t| Utc::now() - t < chrono::Duration::seconds(30))
+        })
     }
 }
 
@@ -302,12 +317,19 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn start() -> Arc<Self> {
-        let monitor = Arc::new(Self { data: Mutex::default(), version: AtomicU64::new(0), fast: AtomicBool::new(false) });
+        let monitor = Arc::new(Self {
+            data: Mutex::default(),
+            version: AtomicU64::new(0),
+            fast: AtomicBool::new(false),
+        });
         let m = monitor.clone();
         std::thread::Builder::new()
             .name("dish".into())
             .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
                     Ok(rt) => rt,
                     Err(e) => return log::error!("dish runtime: {e}"),
                 };
@@ -335,10 +357,12 @@ impl Monitor {
     async fn run(self: Arc<Self>) {
         let mut client = Client::new(ADDR);
         let mut tick: u64 = 0;
+        let mut last_slot_map: Option<(DateTime<Utc>, ObstructionMap)> = None;
         loop {
             let fast = self.fast.load(Ordering::Relaxed);
             // Status: 1 s with the popup open, else 10 s. History: 5 s / 60 s. Map: 30 s / 10 min.
-            let every = |fast_s: u64, slow_s: u64| tick % if fast { fast_s } else { slow_s } == 0;
+            let every =
+                |fast_s: u64, slow_s: u64| tick.is_multiple_of(if fast { fast_s } else { slow_s });
             let mut ok = true;
             if every(1, 10) {
                 match client.status().await {
@@ -349,7 +373,12 @@ impl Monitor {
                     Err(e) => {
                         ok = false;
                         let msg = format!("{e:#}");
-                        if self.data.lock().map(|d| d.error.as_deref() != Some(&msg)).unwrap_or(true) {
+                        if self
+                            .data
+                            .lock()
+                            .map(|d| d.error.as_deref() != Some(&msg))
+                            .unwrap_or(true)
+                        {
                             log::info!("dish unreachable: {msg}");
                         }
                         self.update(|d| d.error = Some(msg));
@@ -362,9 +391,23 @@ impl Monitor {
                     Err(e) => log::warn!("dish history: {e:#}"),
                 }
             }
-            if ok && every(30, 600) {
+            // While fast, fetch the map 1 s into every 15 s slot so consecutive maps bracket one
+            // slot (the sky view uses the difference to identify the serving satellite).
+            let now = Utc::now();
+            let slot_start = fast && crate::pinger::slot_offset(now.timestamp()) == 1;
+            if ok && (slot_start || every(30, 600)) {
                 match client.obstruction_map().await {
-                    Ok(m) => self.update(|d| d.map = Some(m)),
+                    Ok(m) => self.update(|d| {
+                        if slot_start {
+                            if let Some((t, prev)) = last_slot_map.take()
+                                && (now - t).num_seconds() <= 16
+                            {
+                                d.slot_pair = Some((t, now, prev, m.clone()));
+                            }
+                            last_slot_map = Some((now, m.clone()));
+                        }
+                        d.map = Some(m);
+                    }),
                     Err(e) => log::warn!("dish obstruction map: {e:#}"),
                 }
             }
@@ -393,38 +436,53 @@ impl Client {
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(5))
             .connect_lazy();
-        Self { grpc: tonic::client::Grpc::new(channel) }
+        Self {
+            grpc: tonic::client::Grpc::new(channel),
+        }
     }
 
     async fn call(&mut self, kind: pb::request::Kind) -> Result<pb::response::Kind> {
         self.grpc.ready().await.context("connect")?;
-        let path = tonic::codegen::http::uri::PathAndQuery::from_static("/SpaceX.API.Device.Device/Handle");
+        let path = tonic::codegen::http::uri::PathAndQuery::from_static(
+            "/SpaceX.API.Device.Device/Handle",
+        );
         let codec = tonic_prost::ProstCodec::<pb::Request, pb::Response>::default();
         let response = self
             .grpc
-            .unary(tonic::Request::new(pb::Request { kind: Some(kind) }), path, codec)
+            .unary(
+                tonic::Request::new(pb::Request { kind: Some(kind) }),
+                path,
+                codec,
+            )
             .await
             .map_err(|s| anyhow::anyhow!("{}: {}", s.code(), s.message()))?;
         response.into_inner().kind.context("empty response")
     }
 
     async fn status(&mut self) -> Result<Status> {
-        let pb::response::Kind::DishGetStatus(s) = self.call(pb::request::Kind::GetStatus(pb::Empty {})).await? else {
+        let pb::response::Kind::DishGetStatus(s) = self
+            .call(pb::request::Kind::GetStatus(pb::Empty {}))
+            .await?
+        else {
             bail!("unexpected response");
         };
         Ok(status_from(s, Utc::now()))
     }
 
     async fn history(&mut self) -> Result<History> {
-        let pb::response::Kind::DishGetHistory(h) = self.call(pb::request::Kind::GetHistory(pb::Empty {})).await? else {
+        let pb::response::Kind::DishGetHistory(h) = self
+            .call(pb::request::Kind::GetHistory(pb::Empty {}))
+            .await?
+        else {
             bail!("unexpected response");
         };
         Ok(history_from(h))
     }
 
     async fn obstruction_map(&mut self) -> Result<ObstructionMap> {
-        let pb::response::Kind::DishGetObstructionMap(m) =
-            self.call(pb::request::Kind::DishGetObstructionMap(pb::Empty {})).await?
+        let pb::response::Kind::DishGetObstructionMap(m) = self
+            .call(pb::request::Kind::DishGetObstructionMap(pb::Empty {}))
+            .await?
         else {
             bail!("unexpected response");
         };
@@ -435,19 +493,45 @@ impl Client {
             rows: m.num_rows as usize,
             cols: m.num_cols as usize,
             snr: m.snr,
-            max_theta_deg: if m.max_theta_deg > 0.0 { m.max_theta_deg } else { 80.0 },
+            max_theta_deg: if m.max_theta_deg > 0.0 {
+                m.max_theta_deg
+            } else {
+                80.0
+            },
         })
     }
 }
 
+/// Clears the dish's obstruction map (the same as "Reset obstruction map" in the Starlink app).
+/// The dish rebuilds it over the next hours. Blocking; call from a worker thread.
+pub fn clear_obstruction_map() -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let mut c = Client::new(ADDR);
+        c.call(pb::request::Kind::DishClearObstructionMap(pb::Empty {}))
+            .await
+            .context("reset obstruction map")?;
+        Ok(())
+    })
+}
+
 /// Runs Starlink's own speed test on the router: it measures the Starlink link itself, not this
 /// computer's Wi-Fi / Ethernet. Blocking; call from a worker thread.
-pub fn router_speedtest(run: &crate::speedtest::Run, ping_ms: Option<f64>) -> Result<crate::speedtest::SpeedResult> {
+pub fn router_speedtest(
+    run: &crate::speedtest::Run,
+    ping_ms: Option<f64>,
+) -> Result<crate::speedtest::SpeedResult> {
     use crate::speedtest::{Phase, SpeedResult};
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     rt.block_on(async {
         let mut c = Client::new(ROUTER_ADDR);
-        c.call(pb::request::Kind::StartSpeedtest(pb::Empty {})).await.context("start speed test")?;
+        c.call(pb::request::Kind::StartSpeedtest(pb::Empty {}))
+            .await
+            .context("start speed test")?;
         let start = std::time::Instant::now();
         // The router's test takes about 25 s; give up after 90 s.
         let mut test_id = None;
@@ -459,8 +543,9 @@ pub fn router_speedtest(run: &crate::speedtest::Run, ping_ms: Option<f64>) -> Re
             if start.elapsed() > Duration::from_secs(90) {
                 bail!("router speed test timed out");
             }
-            let pb::response::Kind::GetSpeedtestStatus(r) =
-                c.call(pb::request::Kind::GetSpeedtestStatus(pb::Empty {})).await?
+            let pb::response::Kind::GetSpeedtestStatus(r) = c
+                .call(pb::request::Kind::GetSpeedtestStatus(pb::Empty {}))
+                .await?
             else {
                 bail!("unexpected response");
             };
@@ -480,11 +565,19 @@ pub fn router_speedtest(run: &crate::speedtest::Run, ping_ms: Option<f64>) -> Re
                 }
             }
             let uploading = !up.throughputs_mbps.is_empty();
-            let current = if uploading { &up } else { &down }.throughputs_mbps.last().copied().unwrap_or(0.0) as f64;
+            let current = if uploading { &up } else { &down }
+                .throughputs_mbps
+                .last()
+                .copied()
+                .unwrap_or(0.0) as f64;
             let elapsed = start.elapsed().as_secs_f32();
             run.set(|p| {
                 p.ping_ms = ping_ms;
-                p.phase = if uploading { Phase::Upload } else { Phase::Download };
+                p.phase = if uploading {
+                    Phase::Upload
+                } else {
+                    Phase::Download
+                };
                 p.mbps = current;
                 p.fraction = (elapsed / 26.0).min(0.97);
                 if uploading {
@@ -514,7 +607,11 @@ pub fn router_speedtest(run: &crate::speedtest::Run, ping_ms: Option<f64>) -> Re
 fn summarize(samples: &[f32]) -> f64 {
     let skip = (samples.len() / 8).min(4);
     let v = &samples[skip..];
-    if v.is_empty() { 0.0 } else { v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64 }
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64
+    }
 }
 
 fn status_from(s: pb::DishGetStatusResponse, now: DateTime<Utc>) -> Status {
@@ -523,11 +620,13 @@ fn status_from(s: pb::DishGetStatusResponse, now: DateTime<Utc>) -> Status {
     let outage = s.outage.map(|o| outage_cause(o.cause));
     Status {
         at: Some(now),
+        hardware: info.hardware_version,
         software: info.software_version,
         uptime_s: s.device_state.map(|d| d.uptime_s).unwrap_or(0),
         down_mbps: s.downlink_throughput_bps as f64 / 1e6,
         up_mbps: s.uplink_throughput_bps as f64 / 1e6,
-        latency_ms: (outage.is_none() && s.pop_ping_latency_ms > 0.0).then_some(s.pop_ping_latency_ms as f64),
+        latency_ms: (outage.is_none() && s.pop_ping_latency_ms > 0.0)
+            .then_some(s.pop_ping_latency_ms as f64),
         ping_drop: s.pop_ping_drop_rate as f64,
         fraction_obstructed: obstruction.fraction_obstructed as f64,
         currently_obstructed: obstruction.currently_obstructed,
@@ -535,6 +634,10 @@ fn status_from(s: pb::DishGetStatusResponse, now: DateTime<Utc>) -> Status {
         boresight_el: s.boresight_elevation_deg as f64,
         alerts: s.alerts.map(alert_names).unwrap_or_default(),
         outage,
+        eth_speed_mbps: s.eth_speed_mbps,
+        gps_sats: s.gps_stats.as_ref().map(|g| g.gps_sats).unwrap_or(0),
+        gps_valid: s.gps_stats.as_ref().is_some_and(|g| g.gps_valid),
+        snr_ok: s.is_snr_above_noise_floor,
     }
 }
 
@@ -556,13 +659,19 @@ fn history_from(h: pb::DishGetHistoryResponse) -> History {
     let mut outages: Vec<Outage> = h
         .outages
         .iter()
-        .map(|o| Outage { cause: outage_cause(o.cause), start: gps_to_utc(o.start_timestamp_ns), duration_s: o.duration_ns as f64 / 1e9 })
+        .map(|o| Outage {
+            cause: outage_cause(o.cause),
+            start: gps_to_utc(o.start_timestamp_ns),
+            duration_s: o.duration_ns as f64 / 1e9,
+        })
         .collect();
     outages.sort_by_key(|o| o.start);
     History {
         latency_ms: unroll(h.pop_ping_latency_ms, 1.0),
         ping_drop: unroll(h.pop_ping_drop_rate, 1.0),
         down_mbps: unroll(h.downlink_throughput_bps, 1e-6),
+        up_mbps: unroll(h.uplink_throughput_bps, 1e-6),
+        power_w: unroll(h.power_in, 1.0),
         outages,
     }
 }
@@ -628,7 +737,10 @@ mod tests {
             pop_ping_latency_ms: vec![30.0, 31.0, 27.0, 28.0, 29.0],
             ..Default::default()
         };
-        assert_eq!(history_from(h).latency_ms, vec![27.0, 28.0, 29.0, 30.0, 31.0]);
+        assert_eq!(
+            history_from(h).latency_ms,
+            vec![27.0, 28.0, 29.0, 30.0, 31.0]
+        );
 
         let fresh = pb::DishGetHistoryResponse {
             current: 2,
@@ -649,7 +761,10 @@ mod tests {
     #[test]
     fn round_trips_request() {
         use prost::Message as _;
-        let bytes = pb::Request { kind: Some(pb::request::Kind::GetStatus(pb::Empty {})) }.encode_to_vec();
+        let bytes = pb::Request {
+            kind: Some(pb::request::Kind::GetStatus(pb::Empty {})),
+        }
+        .encode_to_vec();
         // field 1004, wire type 2 (length-delimited), empty body
         assert_eq!(bytes, vec![0xe2, 0x3e, 0x00]);
     }
@@ -658,7 +773,10 @@ mod tests {
     #[test]
     #[ignore]
     fn dish_live() {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let mut c = Client::new(ADDR);
             let s = c.status().await.unwrap();

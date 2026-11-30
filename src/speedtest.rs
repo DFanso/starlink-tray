@@ -59,7 +59,13 @@ pub struct Progress {
 
 impl Default for Progress {
     fn default() -> Self {
-        Self { phase: Phase::Ping, mbps: 0.0, fraction: 0.0, ping_ms: None, down_mbps: None }
+        Self {
+            phase: Phase::Ping,
+            mbps: 0.0,
+            fraction: 0.0,
+            ping_ms: None,
+            down_mbps: None,
+        }
     }
 }
 
@@ -116,7 +122,9 @@ pub fn run(run: &Run) -> Result<SpeedResult> {
             bail!("cancelled");
         }
         let start = Instant::now();
-        let Ok(mut resp) = agent.get(format!("{BASE}/__down?bytes=0")).call() else { continue };
+        let Ok(mut resp) = agent.get(format!("{BASE}/__down?bytes=0")).call() else {
+            continue;
+        };
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         let _ = resp.body_mut().as_reader().read_to_end(&mut Vec::new());
         let headers = resp.headers();
@@ -186,9 +194,19 @@ fn transfer(run: &Run, phase: Phase, from: f32, to: f32, total: &AtomicU64) -> R
                     let result = match phase {
                         Phase::Download => {
                             let i = chunk.load(Ordering::Relaxed);
-                            let r = download_once(&agent, DOWN_CHUNKS[i.min(DOWN_CHUNKS.len() - 1)], &bytes, &done);
+                            let r = download_once(
+                                &agent,
+                                DOWN_CHUNKS[i.min(DOWN_CHUNKS.len() - 1)],
+                                &bytes,
+                                &done,
+                            );
                             if let Err(Fail::RateLimited) = r {
-                                let _ = chunk.compare_exchange(i, i + 1, Ordering::Relaxed, Ordering::Relaxed);
+                                let _ = chunk.compare_exchange(
+                                    i,
+                                    i + 1,
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                );
                             }
                             r
                         }
@@ -217,7 +235,8 @@ fn transfer(run: &Run, phase: Phase, from: f32, to: f32, total: &AtomicU64) -> R
             let (t0, b0) = window[0];
             let secs = (now - t0).as_secs_f64();
             let mbps = if secs > 0.0 { mbps(b - b0, secs) } else { 0.0 };
-            let f = from + (to - from) * ((now - start).as_secs_f32() / PHASE_TIME.as_secs_f32()).min(1.0);
+            let f = from
+                + (to - from) * ((now - start).as_secs_f32() / PHASE_TIME.as_secs_f32()).min(1.0);
             run.set(|p| {
                 p.mbps = mbps;
                 p.fraction = f;
@@ -235,7 +254,10 @@ fn transfer(run: &Run, phase: Phase, from: f32, to: f32, total: &AtomicU64) -> R
         bail!("Cloudflare is rate-limiting this connection; try again in a while");
     }
     if b == 0 {
-        bail!("{} failed: no data transferred", phase.label().to_lowercase());
+        bail!(
+            "{} failed: no data transferred",
+            phase.label().to_lowercase()
+        );
     }
     let (t0, b0) = at_warmup.unwrap_or((start, 0));
     Ok(mbps(b - b0, (end - t0).as_secs_f64()))
@@ -246,7 +268,12 @@ enum Fail {
     Other,
 }
 
-fn download_once(agent: &ureq::Agent, size: u64, bytes: &AtomicU64, done: &dyn Fn() -> bool) -> Result<(), Fail> {
+fn download_once(
+    agent: &ureq::Agent,
+    size: u64,
+    bytes: &AtomicU64,
+    done: &dyn Fn() -> bool,
+) -> Result<(), Fail> {
     let resp = match agent.get(format!("{BASE}/__down?bytes={size}")).call() {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(429)) => return Err(Fail::RateLimited),
@@ -266,7 +293,11 @@ fn download_once(agent: &ureq::Agent, size: u64, bytes: &AtomicU64, done: &dyn F
     Ok(())
 }
 
-fn upload_once(agent: &ureq::Agent, bytes: &AtomicU64, done: &dyn Fn() -> bool) -> Result<(), Fail> {
+fn upload_once(
+    agent: &ureq::Agent,
+    bytes: &AtomicU64,
+    done: &dyn Fn() -> bool,
+) -> Result<(), Fail> {
     struct Body<'a> {
         left: u64,
         bytes: &'a AtomicU64,
@@ -284,7 +315,11 @@ fn upload_once(agent: &ureq::Agent, bytes: &AtomicU64, done: &dyn Fn() -> bool) 
             Ok(n)
         }
     }
-    let mut body = Body { left: UP_CHUNK, bytes, done };
+    let mut body = Body {
+        left: UP_CHUNK,
+        bytes,
+        done,
+    };
     agent
         .post(format!("{BASE}/__up"))
         .header("content-type", "application/octet-stream")
@@ -296,7 +331,11 @@ fn upload_once(agent: &ureq::Agent, bytes: &AtomicU64, done: &dyn Fn() -> bool) 
 }
 
 fn mbps(bytes: u64, secs: f64) -> f64 {
-    if secs <= 0.0 { 0.0 } else { bytes as f64 * 8.0 / secs / 1e6 }
+    if secs <= 0.0 {
+        0.0
+    } else {
+        bytes as f64 * 8.0 / secs / 1e6
+    }
 }
 
 /// Server processing time from a `Server-Timing` header (sum of all `dur=` values, ms).
@@ -305,7 +344,9 @@ fn server_timing_ms(header: &str) -> Option<f64> {
         .split(',')
         .filter_map(|metric| {
             let rest = &metric[metric.find("dur=")? + 4..];
-            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+            let end = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(rest.len());
             rest[..end].parse().ok()
         })
         .collect();
@@ -316,7 +357,11 @@ fn median(v: &[f64]) -> f64 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     let n = s.len();
-    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+    if n % 2 == 1 {
+        s[n / 2]
+    } else {
+        (s[n / 2 - 1] + s[n / 2]) / 2.0
+    }
 }
 
 /// Mean absolute difference between consecutive samples.
@@ -344,7 +389,10 @@ mod tests {
 
     #[test]
     fn parses_server_timing() {
-        assert_eq!(server_timing_ms("cfSpeedEdge;dur=4, cfSpeedWorker;dur=24"), Some(28.0));
+        assert_eq!(
+            server_timing_ms("cfSpeedEdge;dur=4, cfSpeedWorker;dur=24"),
+            Some(28.0)
+        );
         assert_eq!(server_timing_ms("x;dur=1.5"), Some(1.5));
         assert_eq!(server_timing_ms("cfL4;desc=\"?proto=TCP\""), None);
     }
@@ -369,4 +417,3 @@ mod tests {
         assert!(r.down_mbps > 0.0 && r.up_mbps > 0.0);
     }
 }
-

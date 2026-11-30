@@ -38,7 +38,9 @@ impl Usage {
         }
 
         let date = |c: &Value, key: &str| -> Result<DateTime<Utc>> {
-            let s = c[key].as_str().with_context(|| format!("billing cycle has no {key}"))?;
+            let s = c[key]
+                .as_str()
+                .with_context(|| format!("billing cycle has no {key}"))?;
             Ok(DateTime::parse_from_rfc3339(s)
                 .with_context(|| format!("bad {key}: {s}"))?
                 .with_timezone(&Utc))
@@ -61,7 +63,9 @@ impl Usage {
             })
             .unwrap_or_default();
 
-        let total_gb = current["totalAmountGB"].as_f64().unwrap_or_else(|| daily.iter().sum());
+        let total_gb = current["totalAmountGB"]
+            .as_f64()
+            .unwrap_or_else(|| daily.iter().sum());
 
         let line_limit = current["dataUsageSummaryLines"]
             .as_array()
@@ -72,7 +76,9 @@ impl Usage {
         let limit = if line_limit > 0.0 {
             line_limit
         } else {
-            content["servicePlan"]["usageLimitGB"].as_f64().unwrap_or(0.0)
+            content["servicePlan"]["usageLimitGB"]
+                .as_f64()
+                .unwrap_or(0.0)
         };
         let limit_gb = (limit > 0.0 && limit < UNLIMITED_THRESHOLD_GB).then_some(limit);
 
@@ -88,12 +94,16 @@ impl Usage {
     }
 
     pub fn cycle_days(&self) -> usize {
-        ((self.cycle_end - self.cycle_start).num_hours() as f64 / 24.0).round().max(1.0) as usize
+        ((self.cycle_end - self.cycle_start).num_hours() as f64 / 24.0)
+            .round()
+            .max(1.0) as usize
     }
 
     /// Index of "today" (UTC – Starlink buckets usage by UTC day) within the cycle.
     pub fn day_index_at(&self, now: DateTime<Utc>) -> usize {
-        let days = (now.date_naive() - self.cycle_start.date_naive()).num_days().max(0) as usize;
+        let days = (now.date_naive() - self.cycle_start.date_naive())
+            .num_days()
+            .max(0) as usize;
         days.min(self.cycle_days() - 1)
     }
 
@@ -117,7 +127,11 @@ impl Usage {
     pub fn avg_per_day_at(&self, now: DateTime<Utc>) -> f64 {
         let idx = self.day_index_at(now);
         let today = self.daily.get(idx).copied().unwrap_or(0.0);
-        if idx > 0 { (self.total_gb - today) / idx as f64 } else { self.total_gb }
+        if idx > 0 {
+            (self.total_gb - today) / idx as f64
+        } else {
+            self.total_gb
+        }
     }
 
     pub fn projected_gb(&self) -> f64 {
@@ -172,7 +186,9 @@ mod tests {
       "errors":[],"isValid":true}"#;
 
     fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-11-30T12:00:00+00:00").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-11-30T12:00:00+00:00")
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     #[test]
@@ -191,7 +207,9 @@ mod tests {
 
     #[test]
     fn falls_back_to_last_cycle() {
-        let later = DateTime::parse_from_rfc3339("2027-02-01T00:00:00+00:00").unwrap().with_timezone(&Utc);
+        let later = DateTime::parse_from_rfc3339("2027-02-01T00:00:00+00:00")
+            .unwrap()
+            .with_timezone(&Utc);
         let u = Usage::parse_at(SAMPLE, "SL-TEST", later).unwrap();
         assert_eq!(u.cycle_start.to_rfc3339(), "2026-11-20T00:00:00+00:00");
         assert_eq!(u.day_index_at(later), 29, "clamped to the last day");

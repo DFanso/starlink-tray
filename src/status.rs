@@ -77,11 +77,15 @@ impl Row<'_> {
         v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
     }
     fn str(&self, name: &str) -> Option<String> {
-        self.get(name)?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+        self.get(name)?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     }
     fn time(&self) -> Option<DateTime<Utc>> {
         let ns = self.get("UtcTimestampNs")?.as_i64()?;
-        Utc.timestamp_opt(ns / 1_000_000_000, (ns % 1_000_000_000) as u32).single()
+        Utc.timestamp_opt(ns / 1_000_000_000, (ns % 1_000_000_000) as u32)
+            .single()
     }
     fn alerts(&self, names: &Value) -> Vec<String> {
         self.get("ActiveAlerts")
@@ -94,7 +98,10 @@ impl Row<'_> {
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
                 };
-                names[&key].as_str().map(str::to_owned).unwrap_or_else(|| format!("alert {key}"))
+                names[&key]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("alert {key}"))
             })
             .collect()
     }
@@ -109,9 +116,18 @@ impl Telemetry {
             serde_json::from_value(data["columnNamesByDeviceType"].clone()).unwrap_or_default();
 
         let mut out = Telemetry::default();
-        for vals in data["values"].as_array().into_iter().flatten().filter_map(Value::as_array) {
-            let Some(kind) = vals.first().and_then(Value::as_str) else { continue };
-            let Some(cols) = columns.get(kind) else { continue };
+        for vals in data["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_array)
+        {
+            let Some(kind) = vals.first().and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(cols) = columns.get(kind) else {
+                continue;
+            };
             let row = Row { cols, vals };
             match kind {
                 "u" => {
@@ -128,7 +144,11 @@ impl Telemetry {
                         alerts: row.alerts(&alert_names["u"]),
                     };
                     // Keep the most recent report if there are several.
-                    if out.dish.as_ref().is_none_or(|d| d.reported_at < dish.reported_at) {
+                    if out
+                        .dish
+                        .as_ref()
+                        .is_none_or(|d| d.reported_at < dish.reported_at)
+                    {
                         out.dish = Some(dish);
                     }
                 }
@@ -143,7 +163,11 @@ impl Telemetry {
                         software: row.str("WifiSoftwareVersion"),
                         alerts: row.alerts(&alert_names["r"]),
                     };
-                    if out.router.as_ref().is_none_or(|r| r.reported_at < router.reported_at) {
+                    if out
+                        .router
+                        .as_ref()
+                        .is_none_or(|r| r.reported_at < router.reported_at)
+                    {
                         out.router = Some(router);
                     }
                 }
@@ -164,6 +188,9 @@ pub struct ServiceInfo {
     pub active: bool,
     pub paused: bool,
     pub suspended: bool,
+    /// Dish (or service address) latitude / longitude, for the sky view. Stays on this computer.
+    #[serde(default)]
+    pub location: Option<(f64, f64)>,
 }
 
 impl ServiceInfo {
@@ -190,6 +217,18 @@ impl ServiceInfo {
             }
         }
         device_ids.dedup();
+        let terminal = c["userTerminals"].as_array().and_then(|a| a.first());
+        let coords = |lat: &Value, lon: &Value| {
+            Some((lat.as_f64()?, lon.as_f64()?)).filter(|(a, b)| *a != 0.0 || *b != 0.0)
+        };
+        let location = terminal
+            .and_then(|t| coords(&t["latitude"], &t["longitude"]))
+            .or_else(|| {
+                coords(
+                    &c["serviceAddress"]["geoLocation"]["latitude"],
+                    &c["serviceAddress"]["geoLocation"]["longitude"],
+                )
+            });
         Ok(Self {
             nickname: s(&c["nickname"]).or_else(|| s(&c["displayName"])),
             device_ids,
@@ -197,6 +236,7 @@ impl ServiceInfo {
             active: sub["active"].as_bool().unwrap_or(true),
             paused: sub["isPaused"].as_bool().unwrap_or(false),
             suspended: sub["isSuspended"].as_bool().unwrap_or(false),
+            location,
         })
     }
 
@@ -287,7 +327,10 @@ mod tests {
     #[test]
     fn parses_service_and_outage() {
         let s = ServiceInfo::parse(r#"{"content":{"nickname":"Home","userTerminals":[{"userTerminalId":"513-1c","routers":[{"routerId":"0100FF1F"}]}],"routers":[],"subscription":{"productDescription":"Residential","active":true,"isPaused":false,"isSuspended":false}}}"#).unwrap();
-        assert_eq!(s.device_ids, vec!["ut513-1c", "ip-ut513-1c", "Router-0100FF1F"]);
+        assert_eq!(
+            s.device_ids,
+            vec!["ut513-1c", "ip-ut513-1c", "Router-0100FF1F"]
+        );
         assert!(s.telemetry_request().contains(r#""field":"DeviceId""#));
         assert_eq!(s.nickname.as_deref(), Some("Home"));
         assert_eq!(s.plan.as_deref(), Some("Residential"));
@@ -301,6 +344,9 @@ mod tests {
         assert_eq!(fmt_duration(236_862), "2d 17h");
         assert_eq!(fmt_duration(3_700), "1h 1m");
         assert_eq!(fmt_duration(120), "2m");
-        assert_eq!(humanize("power_disconnect_detected"), "Power disconnect detected");
+        assert_eq!(
+            humanize("power_disconnect_detected"),
+            "Power disconnect detected"
+        );
     }
 }

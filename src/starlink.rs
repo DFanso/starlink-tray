@@ -36,7 +36,10 @@ pub struct Ids {
 
 fn network_error(status: u16, body: &str) -> Result<()> {
     if status == 0 {
-        bail!("network error: {}", body.chars().take(120).collect::<String>());
+        bail!(
+            "network error: {}",
+            body.chars().take(120).collect::<String>()
+        );
     }
     Ok(())
 }
@@ -112,7 +115,14 @@ pub async fn get_usage(
     let usage = Usage::parse(&r.body, &service_line)?;
 
     let mut extras = Extras::default();
-    match Session::fetch(session, &format!("/api/webagg/v2/accounts/service-line/{service_line}"), TIMEOUT, cx).await {
+    match Session::fetch(
+        session,
+        &format!("/api/webagg/v2/accounts/service-line/{service_line}"),
+        TIMEOUT,
+        cx,
+    )
+    .await
+    {
         Ok(r) if r.is_json_ok() => extras.service = ServiceInfo::parse(&r.body).ok(),
         Ok(r) => log::warn!("service line: HTTP {}", r.status),
         Err(e) => log::warn!("service line: {e:#}"),
@@ -131,12 +141,24 @@ pub async fn get_usage(
 
 /// Latest dish / router telemetry. Starlink takes a sample every 15 s and it reaches this API
 /// roughly 30 s later, so polling more often than every 15 s gains nothing.
-pub async fn get_telemetry(session: &Entity<Session>, service: &ServiceInfo, cx: &mut AsyncApp) -> Option<Telemetry> {
+pub async fn get_telemetry(
+    session: &Entity<Session>,
+    service: &ServiceInfo,
+    cx: &mut AsyncApp,
+) -> Option<Telemetry> {
     if service.device_ids.is_empty() {
         return None;
     }
     let body = service.telemetry_request();
-    match Session::post_json(session, "/api/device-data/cache/v1/telemetry/external", &body, TIMEOUT, cx).await {
+    match Session::post_json(
+        session,
+        "/api/device-data/cache/v1/telemetry/external",
+        &body,
+        TIMEOUT,
+        cx,
+    )
+    .await
+    {
         Ok(r) if r.is_json_ok() => match Telemetry::parse(&r.body) {
             Ok(t) => Some(t),
             Err(e) => {

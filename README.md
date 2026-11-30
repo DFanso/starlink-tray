@@ -26,10 +26,30 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
   - a speed test (ping, jitter, download, upload) against Cloudflare's speed-test servers, also
     in the tray menu. It runs 4 parallel streams for 8 s each way and shows how much data it used
     (typically a few hundred MB).
-- Refreshes every 15 minutes (configurable), when the flyout opens, and on demand. While the
-  flyout is open, dish telemetry is re-fetched every 15 s. That's how often the dish reports;
-  each sample reaches Starlink's API about 30–45 s later, and the flyout shows its age.
-- Only one instance runs; launching it again opens the flyout of the running one.
+- On the Starlink network the flyout reads the dish's local API (`192.168.100.1:9200`) directly:
+  live throughput, latency, ping drop and obstruction every second, sparklines of the last
+  15 minutes and the dish's obstruction map. Elsewhere it falls back to the account website's
+  telemetry. On the Starlink network the speed test runs on the Starlink router itself (it
+  measures the Starlink link, not your Wi-Fi); **This PC** tests this computer against Cloudflare.
+- **Open dashboard** (flyout header, tray menu, or `starlink-tray --dashboard`) opens a window
+  with four tabs:
+  - **Overview**: live throughput and latency charts, obstruction map, dish details and the
+    outages the dish recorded.
+  - **Network**: "where it breaks": pings the router, the dish, Starlink's gateway (PoP) and
+    1.1.1.1 so each lost second is blamed on your LAN, the router–dish link, the satellite link or
+    the internet; a hop table; and loss by second within Starlink's 15 s scheduling slot, with
+    20 ms probe bursts around each reschedule (:12, :27, :42, :57).
+  - **Sky**: every Starlink satellite above the dish, propagated with SGP4 from SpaceX's
+    orbit data (via Celestrak, cached for 4 hours), with the obstruction map underneath, a
+    handover countdown and the satellites the dish can use. Hover a satellite for its name. The
+    connected satellite is identified by matching the arc the dish paints into its obstruction
+    map during a slot; a dish with a complete map paints nothing new, so the tab offers
+    **Reset obstruction map** (the same as in the Starlink app) to make that work. Needs the
+    dish's location from your account; it never leaves your computer.
+  - **Usage**: the cycle's usage, a per-day chart, and speed tests with their history.
+- Refreshes every 15 minutes (configurable), when the flyout opens, and on demand.
+- Only one instance runs; launching it again opens the flyout (or, with `--dashboard`, the
+  dashboard) of the running one.
 
 ## How it gets the data
 

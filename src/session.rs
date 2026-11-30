@@ -75,7 +75,10 @@ impl Bridge {
         match serde_json::from_str::<Msg>(body) {
             Ok(m) => {
                 if let Some(tx) = self.pending.borrow_mut().remove(&m.id) {
-                    let _ = tx.send(FetchResult { status: m.status, body: m.body });
+                    let _ = tx.send(FetchResult {
+                        status: m.status,
+                        body: m.body,
+                    });
                 }
             }
             Err(e) => log::debug!("ignoring IPC message: {e}"),
@@ -99,7 +102,12 @@ pub fn redact(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
-fn build_webview(bridge: &Rc<Bridge>, url: &str, window: &mut Window, cx: &mut App) -> Result<WebView> {
+fn build_webview(
+    bridge: &Rc<Bridge>,
+    url: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<WebView> {
     WEB_CONTEXT.with_borrow_mut(|context| {
         let ipc = bridge.clone();
         let load = bridge.clone();
@@ -189,7 +197,11 @@ impl Session {
                 Ok(wv) => (Some(cx.new(|_| wv)), None),
                 Err(e) => (None, Some(e.to_string())),
             };
-            let entity = cx.new(|_| Session { bridge, webview, error });
+            let entity = cx.new(|_| Session {
+                bridge,
+                webview,
+                error,
+            });
             session = Some(entity.clone());
             entity
         })?;
@@ -208,7 +220,12 @@ impl Session {
     }
 
     /// Loads `url` and waits (up to `timeout`) for the page to finish loading.
-    pub async fn navigate(this: &Entity<Self>, url: &str, timeout: Duration, cx: &mut AsyncApp) -> Result<()> {
+    pub async fn navigate(
+        this: &Entity<Self>,
+        url: &str,
+        timeout: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         this.update(cx, |s, cx| -> Result<()> {
             let wv = s.webview.clone().ok_or_else(|| anyhow!("no webview"))?;
@@ -237,7 +254,12 @@ impl Session {
     }
 
     /// `fetch()`es `path` (relative to https://starlink.com) inside the page, with cookies.
-    pub async fn fetch(this: &Entity<Self>, path: &str, timeout: Duration, cx: &mut AsyncApp) -> Result<FetchResult> {
+    pub async fn fetch(
+        this: &Entity<Self>,
+        path: &str,
+        timeout: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<FetchResult> {
         Self::request(this, path, None, timeout, cx).await
     }
 
@@ -267,7 +289,9 @@ impl Session {
             let id = s.bridge.next_id.get() + 1;
             s.bridge.next_id.set(id);
             s.bridge.pending.borrow_mut().insert(id, tx);
-            wv.read(cx).raw().evaluate_script(&fetch_script(id, path, json_body))?;
+            wv.read(cx)
+                .raw()
+                .evaluate_script(&fetch_script(id, path, json_body))?;
             Ok(id)
         })?;
 
@@ -287,12 +311,15 @@ impl Session {
         Self::navigate(this, ACCOUNT_URL, Duration::from_secs(30), cx).await?;
         let mut ok = false;
         for _ in 0..6 {
-            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(2500))
+                .await;
             let url = this.read_with(cx, |s, cx| s.current_url(cx));
             if url.contains("/auth/login") {
                 break; // needs the user
             }
-            if let Ok(r) = Self::fetch(this, "/api/auth/auth/user", Duration::from_secs(8), cx).await
+            if let Ok(r) =
+                Self::fetch(this, "/api/auth/auth/user", Duration::from_secs(8), cx).await
                 && is_signed_in(&r)
             {
                 ok = true;
@@ -314,7 +341,9 @@ pub fn is_signed_in(r: &FetchResult) -> bool {
 #[cfg(target_os = "linux")]
 fn linux_hide(window: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
     let xid = match handle.as_raw() {
         RawWindowHandle::Xcb(h) => h.window.get() as std::ffi::c_ulong,
         RawWindowHandle::Xlib(h) => h.window,
@@ -345,7 +374,11 @@ impl Render for SignIn {
         div()
             .size_full()
             .children(self.webview.clone())
-            .children(self.error.clone().map(|e| div().p_4().child(format!("Could not open the sign-in page: {e}"))))
+            .children(self.error.clone().map(|e| {
+                div()
+                    .p_4()
+                    .child(format!("Could not open the sign-in page: {e}"))
+            }))
     }
 }
 
@@ -371,7 +404,11 @@ impl SignIn {
                 Ok(wv) => (Some(cx.new(|_| wv)), None),
                 Err(e) => (None, Some(e.to_string())),
             };
-            cx.new(|_| SignIn { webview, error, _bridge: bridge })
+            cx.new(|_| SignIn {
+                webview,
+                error,
+                _bridge: bridge,
+            })
         })?;
         cx.activate(true);
         Ok((handle, rx))

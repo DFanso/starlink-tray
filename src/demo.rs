@@ -10,7 +10,9 @@ use crate::{
 };
 
 pub fn mode() -> Option<String> {
-    std::env::var("STARLINK_TRAY_DEMO").ok().filter(|v| !v.is_empty())
+    std::env::var("STARLINK_TRAY_DEMO")
+        .ok()
+        .filter(|v| !v.is_empty())
 }
 
 pub fn snapshot() -> Snapshot {
@@ -64,8 +66,10 @@ pub fn snapshot() -> Snapshot {
             active: true,
             paused: false,
             suspended: false,
+            location: None,
         }),
         outage: false,
+        speed_history: vec![],
         speedtest: Some(crate::speedtest::SpeedResult {
             at: Local::now() - Duration::minutes(6),
             ping_ms: 31.0,

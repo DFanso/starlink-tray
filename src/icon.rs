@@ -22,7 +22,10 @@ fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let (w, h) = (info.width, info.height);
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf,
-        png::ColorType::GrayscaleAlpha => buf.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
         _ => return None,
     };
     Some((rgba, w, h))
@@ -61,7 +64,10 @@ fn draw_dot(rgba: &mut [u8], w: u32, h: u32, color: [u8; 3]) {
             } else if d <= r - 0.5 {
                 let t = r - 0.5 - d; // 0..1 edge between fill and ring
                 let mix = |a: u8, b: u8| (a as f32 * t + b as f32 * (1.0 - t)) as u8;
-                ([mix(color[0], 20), mix(color[1], 20), mix(color[2], 20)], 1.0)
+                (
+                    [mix(color[0], 20), mix(color[1], 20), mix(color[2], 20)],
+                    1.0,
+                )
             } else if d <= r + 0.5 {
                 ([20, 20, 20], r + 0.5 - d)
             } else {
@@ -70,7 +76,8 @@ fn draw_dot(rgba: &mut [u8], w: u32, h: u32, color: [u8; 3]) {
             let base_a = rgba[i + 3] as f32 / 255.0;
             let out_a = a + base_a * (1.0 - a);
             for k in 0..3 {
-                let v = (c[k] as f32 * a + rgba[i + k] as f32 * base_a * (1.0 - a)) / out_a.max(1e-6);
+                let v =
+                    (c[k] as f32 * a + rgba[i + k] as f32 * base_a * (1.0 - a)) / out_a.max(1e-6);
                 rgba[i + k] = v.round() as u8;
             }
             rgba[i + 3] = (out_a * 255.0).round() as u8;
@@ -127,14 +134,23 @@ pub struct IconSpec<'a> {
 pub fn render(spec: &IconSpec) -> Vec<u8> {
     let n = SIZE as usize;
     let mut cov = vec![0f32; n * n]; // text coverage 0..1
-    let fg: [u8; 3] = if spec.dark_text { [24, 24, 24] } else { [255, 255, 255] };
+    let fg: [u8; 3] = if spec.dark_text {
+        [24, 24, 24]
+    } else {
+        [255, 255, 255]
+    };
 
-    let label: Vec<char> = spec.label.chars().filter(|c| *c == '.' || glyph(*c).is_some()).collect();
+    let label: Vec<char> = spec
+        .label
+        .chars()
+        .filter(|c| *c == '.' || glyph(*c).is_some())
+        .collect();
     let has_bar = spec.progress.is_some() || spec.alert;
     let bar_h = if has_bar { 4.0 } else { 0.0 };
 
     if !label.is_empty() {
-        let cols: u32 = label.iter().map(|c| glyph_width(*c)).sum::<u32>() + (label.len() as u32 - 1);
+        let cols: u32 =
+            label.iter().map(|c| glyph_width(*c)).sum::<u32>() + (label.len() as u32 - 1);
         let avail_w = SIZE as f32;
         let avail_h = SIZE as f32 - bar_h - if has_bar { 2.0 } else { 0.0 };
         let sx = avail_w / cols as f32;
@@ -154,7 +170,7 @@ pub fn render(spec: &IconSpec) -> Vec<u8> {
                         let y = py as f32 + (sy_i as f32 + 0.5) / SS as f32;
                         let gx = (x - ox) / sx;
                         let gy = (y - oy) / sy;
-                        if gx < 0.0 || gy < 0.0 || gy >= 7.0 {
+                        if gx < 0.0 || !(0.0..7.0).contains(&gy) {
                             continue;
                         }
                         let (mut col, row) = (gx as u32, gy as u32);
@@ -216,10 +232,18 @@ mod tests {
 
     #[test]
     fn renders_expected_size_and_some_ink() {
-        let px = render(&IconSpec { label: "546", progress: Some(0.3), alert: false, dark_text: false });
+        let px = render(&IconSpec {
+            label: "546",
+            progress: Some(0.3),
+            alert: false,
+            dark_text: false,
+        });
         assert_eq!(px.len(), (SIZE * SIZE * 4) as usize);
         let inked = px.chunks(4).filter(|p| p[3] > 128).count();
-        assert!(inked > 60, "expected visible text, got {inked} opaque pixels");
+        assert!(
+            inked > 60,
+            "expected visible text, got {inked} opaque pixels"
+        );
     }
 
     #[test]
@@ -233,7 +257,12 @@ mod tests {
 
     #[test]
     fn unknown_chars_are_skipped() {
-        let px = render(&IconSpec { label: "", progress: None, alert: false, dark_text: true });
+        let px = render(&IconSpec {
+            label: "",
+            progress: None,
+            alert: false,
+            dark_text: true,
+        });
         assert!(px.iter().all(|b| *b == 0));
     }
 }

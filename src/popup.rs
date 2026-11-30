@@ -13,9 +13,9 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::{
-    speedtest::{Phase, fmt_mbps},
     app::{AppState, Health, Status},
     icon::LOGO_48_PNG,
+    speedtest::{Phase, fmt_mbps},
     status::{fmt_duration, humanize},
     usage::{Usage, fmt_gb},
 };
@@ -52,8 +52,16 @@ impl Popup {
         };
         let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
             match crate::demo::mode().as_deref() {
-                Some("light") => gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, Some(window), cx),
-                Some("dark") => gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, Some(window), cx),
+                Some("light") => gpui_kit::component::Theme::change(
+                    gpui_kit::component::ThemeMode::Light,
+                    Some(window),
+                    cx,
+                ),
+                Some("dark") => gpui_kit::component::Theme::change(
+                    gpui_kit::component::ThemeMode::Dark,
+                    Some(window),
+                    cx,
+                ),
                 _ => gpui_kit::component::Theme::sync_system_appearance(Some(window), cx),
             }
             cx.new(|cx| Popup::new(state, window, cx))
@@ -88,7 +96,9 @@ impl Popup {
         win_focus::watch(window, cx);
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
@@ -145,17 +155,33 @@ fn popup_bounds(cx: &App) -> Bounds<Pixels> {
 }
 
 /// Small caps section label.
-fn section(label: &'static str, color: Hsla) -> Div {
-    div().text_xs().font_semibold().text_color(color).child(label)
+pub(crate) fn section(label: &'static str, color: Hsla) -> Div {
+    div()
+        .text_xs()
+        .font_semibold()
+        .text_color(color)
+        .child(label)
 }
 
 /// A metric: value on top, label below.
-fn metric(value: impl Into<SharedString>, label: &'static str, fg: Hsla, muted: Hsla) -> Div {
+pub(crate) fn metric(
+    value: impl Into<SharedString>,
+    label: &'static str,
+    fg: Hsla,
+    muted: Hsla,
+) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().text_base().font_semibold().text_color(fg).truncate().child(value.into()))
+        .child(
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(fg)
+                .truncate()
+                .child(value.into()),
+        )
         .child(div().text_xs().text_color(muted).child(label))
 }
 
@@ -175,7 +201,11 @@ impl Render for Popup {
         let busy = state.busy;
         let data = state.data.clone();
         let status = state.status.clone();
-        let updated = if busy { Some("Refreshing…".to_string()) } else { state.updated_label() };
+        let updated = if busy {
+            Some("Refreshing…".to_string())
+        } else {
+            state.updated_label()
+        };
         let (health, latency) = state.connection();
         let alerts = state.alerts();
         let local = state.local.live().cloned();
@@ -192,7 +222,11 @@ impl Render for Popup {
             .and_then(|s| s.nickname.clone())
             .unwrap_or_else(|| "Starlink".to_string());
         let subtitle = match &data.service {
-            Some(s) => format!("{} · {}", s.plan.clone().unwrap_or_else(|| "Starlink".into()), s.state_label()),
+            Some(s) => format!(
+                "{} · {}",
+                s.plan.clone().unwrap_or_else(|| "Starlink".into()),
+                s.state_label()
+            ),
             None => "Data usage".to_string(),
         };
         let header = h_flex()
@@ -203,8 +237,26 @@ impl Render for Popup {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_base().font_semibold().text_color(fg).truncate().child(title))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(fg)
+                            .truncate()
+                            .child(title),
+                    )
                     .child(div().text_xs().text_color(muted).child(subtitle)),
+            )
+            .child(
+                Button::new("dashboard")
+                    .ghost()
+                    .small()
+                    .icon(IconName::LayoutDashboard)
+                    .tooltip("Open dashboard")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close(window, cx);
+                        this.state.update(cx, |s, cx| s.open_dashboard(cx));
+                    })),
             )
             .child(
                 Button::new("refresh")
@@ -239,13 +291,20 @@ impl Render for Popup {
             ),
             Health::Degraded => (
                 warning,
-                if data.outage { "Outage reported".into() } else { "Online · needs attention".into() },
+                if data.outage {
+                    "Outage reported".into()
+                } else {
+                    "Online · needs attention".into()
+                },
             ),
             Health::Offline => (
                 danger,
                 match (&local, dish.as_ref().and_then(|d| d.reported_at)) {
                     (Some(l), _) => format!("Offline · {}", l.outage.clone().unwrap_or_default()),
-                    (None, Some(t)) => format!("Offline · last seen {}", t.with_timezone(&Local).format("%b %-d %H:%M")),
+                    (None, Some(t)) => format!(
+                        "Offline · last seen {}",
+                        t.with_timezone(&Local).format("%b %-d %H:%M")
+                    ),
                     (None, None) => "Offline".into(),
                 },
             ),
@@ -263,7 +322,13 @@ impl Render for Popup {
                     .rounded_full()
                     .bg(pill_color.opacity(0.14))
                     .child(div().size(px(7.)).rounded_full().bg(pill_color))
-                    .child(div().text_xs().font_medium().text_color(pill_color).child(pill_text)),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(pill_color)
+                            .child(pill_text),
+                    ),
             )
             .children(updated.map(|u| div().text_xs().text_color(muted).child(u)));
 
@@ -298,20 +363,32 @@ impl Render for Popup {
                     .child(section("DATA USED", muted))
                     .child(
                         v_flex()
-                            .child(div().text_3xl().font_semibold().text_color(fg).child(fmt_gb(u.total_gb)))
+                            .child(
+                                div()
+                                    .text_3xl()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(fmt_gb(u.total_gb)),
+                            )
                             .child(div().text_xs().text_color(muted).child(subtitle)),
                     )
                     .child(
                         h_flex()
                             .gap_2()
                             .child(metric(fmt_gb(u.today_gb()), "Today (UTC)", fg, muted))
-                            .child(metric(fmt_gb(u.avg_per_day_at(now)), "Avg / day", fg, muted))
+                            .child(metric(
+                                fmt_gb(u.avg_per_day_at(now)),
+                                "Avg / day",
+                                fg,
+                                muted,
+                            ))
                             .child(metric(fmt_gb(u.projected_gb()), "Projected", fg, muted)),
                     )
                     .child(
                         div().h(px(110.)).w_full().child(
                             BarChart::new(days)
                                 .id("daily-usage")
+                                .appear(false)
                                 .band(|d: &Day| d.label.clone())
                                 .value(|d: &Day| d.gb)
                                 .fill(move |d: &Day, _, _, _| {
@@ -340,21 +417,36 @@ impl Render for Popup {
                         v_flex()
                             .gap_1()
                             .child(
-                                div()
-                                    .h(px(4.))
-                                    .w_full()
-                                    .rounded_full()
-                                    .bg(faint)
-                                    .child(div().h_full().w(relative(progress)).rounded_full().bg(accent)),
+                                div().h(px(4.)).w_full().rounded_full().bg(faint).child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(progress))
+                                        .rounded_full()
+                                        .bg(accent),
+                                ),
                             )
                             .child(
                                 h_flex()
                                     .justify_between()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(u.cycle_start.with_timezone(&Local).format("%b %-d").to_string())
-                                    .child(if left == 1 { "1 day left".to_string() } else { format!("{left} days left") })
-                                    .child(u.cycle_end.with_timezone(&Local).format("%b %-d").to_string()),
+                                    .child(
+                                        u.cycle_start
+                                            .with_timezone(&Local)
+                                            .format("%b %-d")
+                                            .to_string(),
+                                    )
+                                    .child(if left == 1 {
+                                        "1 day left".to_string()
+                                    } else {
+                                        format!("{left} days left")
+                                    })
+                                    .child(
+                                        u.cycle_end
+                                            .with_timezone(&Local)
+                                            .format("%b %-d")
+                                            .to_string(),
+                                    ),
                             ),
                     )
                     .into_any_element()
@@ -363,7 +455,10 @@ impl Render for Popup {
 
         // ── Dish card: live from the dish when on its network, else the account's telemetry.
         let opt = |v: Option<String>| v.unwrap_or_else(|| "–".into());
-        let clients = opt(router.as_ref().and_then(|r| r.clients).map(|c| c.to_string()));
+        let clients = opt(router
+            .as_ref()
+            .and_then(|r| r.clients)
+            .map(|c| c.to_string()));
         let view = match (&local, &dish) {
             (Some(l), _) => Some(DishView {
                 age: "live".into(),
@@ -375,7 +470,10 @@ impl Render for Popup {
                 throughput: format!("↓{:.1} ↑{:.1}", l.down_mbps, l.up_mbps),
             }),
             (None, Some(d)) => Some(DishView {
-                age: d.reported_at.map(|t| fmt_age(Utc::now() - t)).unwrap_or_default(),
+                age: d
+                    .reported_at
+                    .map(|t| fmt_age(Utc::now() - t))
+                    .unwrap_or_default(),
                 software: d.software.clone(),
                 latency: opt(d.latency_ms.map(|v| format!("{v:.0} ms"))),
                 ping_drop: opt(d.ping_drop.map(|v| format!("{:.1}%", v * 100.0))),
@@ -409,11 +507,18 @@ impl Render for Popup {
                                         .items_center()
                                         .text_xs()
                                         .text_color(if live { green } else { muted })
-                                        .children(live.then(|| div().size(px(6.)).rounded_full().bg(green)))
+                                        .children(
+                                            live.then(|| {
+                                                div().size(px(6.)).rounded_full().bg(green)
+                                            }),
+                                        )
                                         .child(v.age),
                                 ),
                         )
-                        .children(v.software.map(|v| div().text_xs().text_color(muted).child(v))),
+                        .children(
+                            v.software
+                                .map(|v| div().text_xs().text_color(muted).child(v)),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -433,7 +538,11 @@ impl Render for Popup {
                     let down_max = h.down_mbps.iter().copied().fold(0.0f32, f32::max);
                     let lat: Vec<f32> = h.latency_ms.iter().copied().filter(|x| *x > 0.0).collect();
                     let lat_max = lat.iter().copied().fold(0.0f32, f32::max);
-                    let lat_avg = if lat.is_empty() { 0.0 } else { lat.iter().sum::<f32>() / lat.len() as f32 };
+                    let lat_avg = if lat.is_empty() {
+                        0.0
+                    } else {
+                        lat.iter().sum::<f32>() / lat.len() as f32
+                    };
                     let drops = h.ping_drop.iter().filter(|x| **x > 0.0).count();
                     let last_outage = h
                         .outages
@@ -465,13 +574,15 @@ impl Render for Popup {
                             fg,
                             muted,
                         ))
-                        .child(
-                            div().text_xs().text_color(muted).child(match (drops, last_outage) {
+                        .child(div().text_xs().text_color(muted).child(
+                            match (drops, last_outage) {
                                 (_, Some(o)) => o,
                                 (0, None) => "No dropped pings in the last 15 min".to_string(),
-                                (n, None) => format!("Dropped pings in {n} of the last 900 seconds"),
-                            }),
-                        )
+                                (n, None) => {
+                                    format!("Dropped pings in {n} of the last 900 seconds")
+                                }
+                            },
+                        ))
                 }))
         });
 
@@ -512,9 +623,20 @@ impl Render for Popup {
                                 .text_color(fg)
                                 .child(format!("{:.2}% of sky", l.fraction_obstructed * 100.0)),
                         )
-                        .child(div().text_xs().text_color(if l.currently_obstructed { danger } else { muted }).child(
-                            if l.currently_obstructed { "Obstructed right now" } else { "Clear right now" },
-                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if l.currently_obstructed {
+                                    danger
+                                } else {
+                                    muted
+                                })
+                                .child(if l.currently_obstructed {
+                                    "Obstructed right now"
+                                } else {
+                                    "Clear right now"
+                                }),
+                        )
                         .child(div().text_xs().text_color(muted).child(format!(
                             "Facing {} · tilt {:.0}°",
                             compass(l.boresight_az),
@@ -525,8 +647,20 @@ impl Render for Popup {
                                 .gap_3()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(h_flex().gap_1().items_center().child(div().size(px(8.)).rounded_full().bg(rgb(0x3884ff))).child("clear"))
-                                .child(h_flex().gap_1().items_center().child(div().size(px(8.)).rounded_full().bg(rgb(0xef4444))).child("blocked")),
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(div().size(px(8.)).rounded_full().bg(rgb(0x3884ff)))
+                                        .child("clear"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(div().size(px(8.)).rounded_full().bg(rgb(0xef4444)))
+                                        .child("blocked"),
+                                ),
                         ),
                 )
         });
@@ -541,14 +675,26 @@ impl Render for Popup {
                     .outline()
                     .small()
                     .label("Stop")
-                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, _| s.stop_speedtest())))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |s, _| s.stop_speedtest())
+                    }))
             } else {
                 Button::new("speed-run")
                     .outline()
                     .small()
-                    .label(if last_speed.is_some() { "Run again" } else { "Run" })
-                    .tooltip(if on_lan { "Starlink's own test, run by the router" } else { "Test this computer's connection via Cloudflare" })
-                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.start_speedtest(false, cx))))
+                    .label(if last_speed.is_some() {
+                        "Run again"
+                    } else {
+                        "Run"
+                    })
+                    .tooltip(if on_lan {
+                        "Starlink's own test, run by the router"
+                    } else {
+                        "Test this computer's connection via Cloudflare"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.start_speedtest(false, cx))
+                    }))
             };
             let this_pc = (on_lan && speed_run.is_none()).then(|| {
                 Button::new("speed-pc")
@@ -556,7 +702,9 @@ impl Render for Popup {
                     .small()
                     .label("This PC")
                     .tooltip("Test this computer's connection (Wi-Fi included) via Cloudflare")
-                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.start_speedtest(true, cx))))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.start_speedtest(true, cx))
+                    }))
             });
             let body = match (&speed_run, &last_speed) {
                 (Some(p), _) => {
@@ -642,11 +790,12 @@ impl Render for Popup {
                         .child(h_flex().gap_1().children(this_pc).child(action)),
                 )
                 .child(body)
-                .children(
-                    speed_error
-                        .filter(|_| speed_run.is_none())
-                        .map(|e| div().text_xs().text_color(danger).child(format!("Speed test failed: {e}"))),
-                )
+                .children(speed_error.filter(|_| speed_run.is_none()).map(|e| {
+                    div()
+                        .text_xs()
+                        .text_color(danger)
+                        .child(format!("Speed test failed: {e}"))
+                }))
         };
 
         // ── Alerts
@@ -767,13 +916,17 @@ mod win_focus {
         cx.spawn_in(window, async move |this, cx| {
             // Let the window finish showing, then take the foreground (allowed right after the
             // user clicked our tray icon).
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
             let initial = unsafe {
                 let _ = SetForegroundWindow(hwnd);
                 GetForegroundWindow()
             };
             loop {
-                cx.background_executor().timer(Duration::from_millis(200)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
                 let current = unsafe { GetForegroundWindow() };
                 if current != initial && current != hwnd {
                     let _ = this.update_in(cx, |this, window, cx| this.close(window, cx));
@@ -786,7 +939,7 @@ mod win_focus {
 }
 
 /// "412 MB", "1.2 GB".
-fn fmt_bytes(b: u64) -> String {
+pub(crate) fn fmt_bytes(b: u64) -> String {
     if b >= 1_000_000_000 {
         format!("{:.1} GB", b as f64 / 1e9)
     } else {
@@ -795,7 +948,7 @@ fn fmt_bytes(b: u64) -> String {
 }
 
 /// "12 s ago", "4 min ago", "3 h ago".
-fn fmt_age(age: chrono::TimeDelta) -> String {
+pub(crate) fn fmt_age(age: chrono::TimeDelta) -> String {
     let s = age.num_seconds().max(0);
     match s {
         0..60 => format!("{s} s ago"),
@@ -815,12 +968,12 @@ struct DishView {
 }
 
 #[derive(Clone, Copy)]
-enum Agg {
+pub(crate) enum Agg {
     Max,
 }
 
 /// Downsamples `v` to at most `n` buckets.
-fn bucket(v: &[f32], n: usize, agg: Agg) -> Vec<f32> {
+pub(crate) fn bucket(v: &[f32], n: usize, agg: Agg) -> Vec<f32> {
     if v.is_empty() {
         return Vec::new();
     }
@@ -833,8 +986,19 @@ fn bucket(v: &[f32], n: usize, agg: Agg) -> Vec<f32> {
 }
 
 /// Label + summary on one line, a bar sparkline below.
-fn spark_row(label: &'static str, summary: String, values: Vec<f32>, color: Hsla, fg: Hsla, muted: Hsla) -> Div {
-    let max = values.iter().copied().fold(0.0f32, f32::max).max(f32::EPSILON);
+pub(crate) fn spark_row(
+    label: &'static str,
+    summary: String,
+    values: Vec<f32>,
+    color: Hsla,
+    fg: Hsla,
+    muted: Hsla,
+) -> Div {
+    let max = values
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max)
+        .max(f32::EPSILON);
     v_flex()
         .gap_1()
         .child(
@@ -860,13 +1024,22 @@ fn spark_row(label: &'static str, summary: String, values: Vec<f32>, color: Hsla
 }
 
 /// "N", "NE", ... for an azimuth in degrees (0 = north, clockwise).
-fn compass(az: f64) -> &'static str {
-    const DIRS: [&str; 8] = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+pub(crate) fn compass(az: f64) -> &'static str {
+    const DIRS: [&str; 8] = [
+        "north",
+        "north-east",
+        "east",
+        "south-east",
+        "south",
+        "south-west",
+        "west",
+        "north-west",
+    ];
     DIRS[(((az.rem_euclid(360.0) + 22.5) / 45.0) as usize) % 8]
 }
 
 /// "4 s", "2 min", "3 h".
-fn fmt_secs(s: f64) -> String {
+pub(crate) fn fmt_secs(s: f64) -> String {
     match s {
         s if s < 60.0 => format!("{s:.0} s"),
         s if s < 3600.0 => format!("{:.0} min", s / 60.0),
