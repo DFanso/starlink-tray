@@ -1,7 +1,9 @@
 # starlink-tray
 
 A small tray (Windows / Linux) and menu-bar (macOS) widget that shows your **Starlink data
-usage for the current billing cycle** without opening starlink.com.
+usage for the current billing cycle** without opening starlink.com, plus a dashboard with live
+dish stats from the dish's local API, per-hop packet-loss diagnostics and a sky view of the
+satellites overhead.
 
 Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longbridge/gpui-kit),
 [`gpui-webview`](https://crates.io/crates/gpui-webview) (wry) and
@@ -12,7 +14,14 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
   &nbsp;
   <img src="docs/popup-light.png" width="340" alt="Popup in light mode">
 </p>
-<p align="center"><sub>Demo data (<code>STARLINK_TRAY_DEMO=dark</code> / <code>light</code>)</sub></p>
+<p align="center">
+  <img src="docs/dashboard-overview.png" width="49%" alt="Dashboard overview: live throughput, latency, obstruction map and outages">
+  <img src="docs/dashboard-sky.png" width="49%" alt="Sky tab: Starlink satellites above the dish and the connected one">
+  <img src="docs/dashboard-network.png" width="49%" alt="Network tab: where packet loss happens, per hop">
+  <img src="docs/dashboard-usage.png" width="49%" alt="Usage tab: data used this cycle and speed tests">
+</p>
+<p align="center"><sub>Demo data (<code>STARLINK_TRAY_DEMO=dark</code> / <code>light</code>, add
+<code>--dashboard</code> for the dashboard)</sub></p>
 
 - Tray icon is the Starlink logo with a status dot: orange when sign-in is needed or the dish
   reports alerts / an outage, red when the dish is offline. **Show GB on tray icon** in the menu
@@ -116,8 +125,10 @@ XDG autostart).
 
 ## Notes
 
-- `STARLINK_TRAY_DEMO=1` (or `light` / `dark`) opens the popup with made-up data and no network
-  access; it's what the screenshots above use.
+- `STARLINK_TRAY_DEMO=1` (or `light` / `dark`) opens the popup (or with `--dashboard` the
+  dashboard; `STARLINK_TRAY_TAB=sky` picks the tab) with made-up data, without signing in
+  or talking to a dish (the sky view still downloads orbit data); it's what the screenshots above
+  use.
 - Usage is bucketed by UTC day, like on starlink.com.
 - On macOS the app switches itself to an accessory app, so it has no Dock icon (untested so far:
   there's no macOS runner yet).

@@ -163,11 +163,54 @@ impl AppState {
         if crate::demo::mode().is_some() {
             this.data = crate::demo::snapshot();
             this.last_refresh = Some(Instant::now());
-            let state = cx.entity();
-            cx.defer(move |cx| match Popup::open(state.clone(), cx) {
-                Ok(handle) => state.update(cx, |s, _| s.popup = Some(handle)),
-                Err(e) => log::error!("popup failed: {e:#}"),
+            this.local = crate::demo::dish_data();
+            this.map_image = this.local.map.as_ref().map(|m| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    crate::obstruction::render_png(m),
+                ))
             });
+            this.pinger = Some(crate::demo::pinger());
+            let sky = crate::sky::Tracker::start();
+            sky.demo.store(true, Ordering::Relaxed);
+            sky.active.store(true, Ordering::Relaxed);
+            let (lat, lon) = crate::demo::LOCATION;
+            sky.set_observer(Some(crate::sky::Observer {
+                lat,
+                lon,
+                alt_km: 0.0,
+            }));
+            this.sky = Some(sky);
+            // Keep the made-up dish status "live".
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let alive = this.update(cx, |s, cx| {
+                        if let Some(st) = &mut s.local.status {
+                            st.at = Some(Utc::now());
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let state = cx.entity();
+            if crate::instance::requested() == crate::instance::Request::Dashboard {
+                cx.defer(
+                    move |cx| match crate::dashboard::Dashboard::open(state.clone(), cx) {
+                        Ok(handle) => state.update(cx, |s, _| s.dashboard = Some(handle)),
+                        Err(e) => log::error!("dashboard failed: {e:#}"),
+                    },
+                );
+            } else {
+                cx.defer(move |cx| match Popup::open(state.clone(), cx) {
+                    Ok(handle) => state.update(cx, |s, _| s.popup = Some(handle)),
+                    Err(e) => log::error!("popup failed: {e:#}"),
+                });
+            }
             return this;
         }
 
@@ -589,7 +632,7 @@ impl AppState {
     /// Resets the dish's obstruction map so it paints fresh arcs again, which is what lets the sky
     /// view identify the satellite the dish is connected to. Only ever done on the user's request.
     pub fn reset_obstruction_map(&mut self, cx: &mut Context<Self>) {
-        if self.map_reset_busy {
+        if self.map_reset_busy || crate::demo::mode().is_some() {
             return;
         }
         self.map_reset_busy = true;

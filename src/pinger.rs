@@ -133,6 +133,16 @@ impl Pinger {
         pinger
     }
 
+    /// A pinger that doesn't ping, holding `hops` and `bursts` (demo mode).
+    pub fn with_data(hops: Vec<HopData>, bursts: Vec<Burst>) -> Arc<Self> {
+        Arc::new(Self {
+            hops: Mutex::new(hops),
+            bursts: Mutex::new(bursts.into()),
+            pop_probe: Mutex::new(Probe::Echo(Ipv4Addr::new(100, 64, 0, 1))),
+            fast: AtomicBool::new(false),
+        })
+    }
+
     pub fn bursts(&self) -> Vec<Burst> {
         self.bursts
             .lock()

@@ -76,7 +76,7 @@ impl Dashboard {
             ..Default::default()
         };
         let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
-            gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+            crate::demo::apply_theme(window, cx);
             cx.new(|cx| Dashboard::new(state, window, cx))
         })?;
         cx.activate(true);

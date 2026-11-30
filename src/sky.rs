@@ -97,6 +97,8 @@ pub struct Tracker {
     slot_maps: Mutex<Option<SlotMaps>>,
     /// Compute while the sky view is on screen.
     pub active: AtomicBool,
+    /// Demo mode: pretend the highest usable satellite is the connected one.
+    pub demo: AtomicBool,
 }
 
 impl Tracker {
@@ -106,6 +108,7 @@ impl Tracker {
             observer: Mutex::new(None),
             slot_maps: Mutex::new(None),
             active: AtomicBool::new(false),
+            demo: AtomicBool::new(false),
         });
         let t2 = t.clone();
         std::thread::Builder::new()
@@ -194,6 +197,23 @@ impl Tracker {
                 (changed, serving) = (Some(n), s);
                 if let Some(s) = &serving {
                     log::info!("sky: serving {} (fit {:.2}°)", s.sat.name, s.fit_deg);
+                }
+            }
+
+            if self.demo.load(Ordering::Relaxed) {
+                let t = now.timestamp();
+                let start = DateTime::from_timestamp(t - crate::pinger::slot_offset(t) as i64, 0);
+                if matched_slot != start {
+                    matched_slot = start;
+                    serving = visible
+                        .iter()
+                        .filter(|p| p.el >= MIN_USABLE_EL)
+                        .max_by(|a, b| a.el.total_cmp(&b.el))
+                        .map(|p| Serving {
+                            sat: p.clone(),
+                            fit_deg: 0.42,
+                            slot_start: start.unwrap_or(now),
+                        });
                 }
             }
 
