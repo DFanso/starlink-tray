@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The self-hosted runner (kycdev-starlink-1) has these preinstalled; its user has no sudo.
       - name: Install system dependencies
         run: |
           PKGS="gcc g++ clang pkg-config libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
