@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::{
+    speedtest::{Phase, fmt_mbps},
     app::{AppState, Health, Status},
     icon::LOGO_48_PNG,
     status::{fmt_duration, humanize},
@@ -20,7 +21,7 @@ use crate::{
 };
 
 const WIDTH: f32 = 380.;
-const HEIGHT: f32 = 640.;
+const HEIGHT: f32 = 800.;
 
 pub struct Popup {
     state: Entity<AppState>,
@@ -124,11 +125,12 @@ impl Popup {
 
 /// Bottom-right of the work area on Windows (taskbar), top-right elsewhere (menu bar / panels).
 fn popup_bounds(cx: &App) -> Bounds<Pixels> {
-    let size = size(px(WIDTH), px(HEIGHT));
     let Some(display) = cx.primary_display() else {
-        return Bounds::centered(None, size, cx);
+        return Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
     };
     let area = display.visible_bounds();
+    // Content scrolls, so fit short screens.
+    let size = size(px(WIDTH), px(HEIGHT).min(area.size.height - px(24.)));
     let margin = px(12.);
     let x = area.origin.x + area.size.width - size.width - margin;
     let y = if cfg!(target_os = "windows") {
@@ -398,6 +400,98 @@ impl Render for Popup {
                 )
         });
 
+        // ── Speed test
+        let speed_run = state.speed_run.as_ref().map(|r| r.snapshot());
+        let speed_error = state.speed_error.clone();
+        let last_speed = data.speedtest.clone();
+        let speed_card = {
+            let action = if speed_run.is_some() {
+                Button::new("speed-stop")
+                    .outline()
+                    .small()
+                    .label("Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, _| s.stop_speedtest())))
+            } else {
+                Button::new("speed-run")
+                    .outline()
+                    .small()
+                    .label(if last_speed.is_some() { "Run again" } else { "Run" })
+                    .on_click(cx.listener(|this, _, _, cx| this.state.update(cx, |s, cx| s.start_speedtest(cx))))
+            };
+            let body = match (&speed_run, &last_speed) {
+                (Some(p), _) => {
+                    let pending = |v: Option<String>| v.unwrap_or_else(|| "…".into());
+                    let (big, unit) = match p.phase {
+                        Phase::Ping => ("…".to_string(), "Measuring ping"),
+                        Phase::Download => (fmt_mbps(p.mbps), "Downloading"),
+                        Phase::Upload => (fmt_mbps(p.mbps), "Uploading"),
+                    };
+                    v_flex()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .items_baseline()
+                                .gap_2()
+                                .child(div().text_2xl().font_semibold().text_color(fg).child(big))
+                                .child(div().text_xs().text_color(muted).child(unit)),
+                        )
+                        .child(
+                            div()
+                                .h(px(4.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(muted.opacity(0.25))
+                                .child(div().h_full().w(relative(p.fraction)).rounded_full().bg(accent)),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(metric(pending(p.ping_ms.map(|v| format!("{v:.0} ms"))), "Ping", fg, muted))
+                                .child(metric(pending(p.down_mbps.map(fmt_mbps)), "Download", fg, muted))
+                                .child(metric("…", "Upload", fg, muted)),
+                        )
+                        .into_any_element()
+                }
+                (None, Some(r)) => {
+                    let mut info = vec![format!("Jitter {:.0} ms", r.jitter_ms), format!("used {}", fmt_bytes(r.bytes))];
+                    info.extend(r.server.as_ref().map(|s| format!("Cloudflare {s}")));
+                    info.push(if r.at.date_naive() == Local::now().date_naive() {
+                        r.at.format("%H:%M").to_string()
+                    } else {
+                        r.at.format("%b %-d %H:%M").to_string()
+                    });
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(metric(fmt_mbps(r.down_mbps), "Download", fg, muted))
+                                .child(metric(fmt_mbps(r.up_mbps), "Upload", fg, muted))
+                                .child(metric(format!("{:.0} ms", r.ping_ms), "Ping", fg, muted)),
+                        )
+                        .child(div().text_xs().text_color(muted).child(info.join(" · ")))
+                        .into_any_element()
+                }
+                (None, None) => div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Tests this computer's connection against Cloudflare. Uses a few hundred MB of data.")
+                    .into_any_element(),
+            };
+            v_flex()
+                .gap_3()
+                .p_4()
+                .rounded(radius)
+                .bg(card)
+                .child(h_flex().justify_between().items_center().child(section("SPEED TEST", muted)).child(action))
+                .child(body)
+                .children(
+                    speed_error
+                        .filter(|_| speed_run.is_none())
+                        .map(|e| div().text_xs().text_color(danger).child(format!("Speed test failed: {e}"))),
+                )
+        };
+
         // ── Alerts
         let alert_rows: Vec<_> = data
             .outage
@@ -481,6 +575,7 @@ impl Render for Popup {
                     .child(usage_card)
                     .children(dish_card)
                     .children(alert_rows)
+                    .child(speed_card)
                     .children(footer),
             )
     }
@@ -529,6 +624,15 @@ mod win_focus {
             }
         })
         .detach();
+    }
+}
+
+/// "412 MB", "1.2 GB".
+fn fmt_bytes(b: u64) -> String {
+    if b >= 1_000_000_000 {
+        format!("{:.1} GB", b as f64 / 1e9)
+    } else {
+        format!("{} MB", b / 1_000_000)
     }
 }
 

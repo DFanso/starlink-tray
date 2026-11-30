@@ -66,5 +66,14 @@ pub fn snapshot() -> Snapshot {
             suspended: false,
         }),
         outage: false,
+        speedtest: Some(crate::speedtest::SpeedResult {
+            at: Local::now() - Duration::minutes(6),
+            ping_ms: 31.0,
+            jitter_ms: 4.0,
+            down_mbps: 187.4,
+            up_mbps: 21.3,
+            bytes: 412_000_000,
+            server: Some("SIN".into()),
+        }),
     }
 }

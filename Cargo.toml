@@ -19,6 +19,7 @@ log = "0.4"
 futures = "0.3"
 auto-launch = "0.6.0"
 png = "0.18"
+ureq = "3"
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"

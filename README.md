@@ -22,7 +22,10 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
   - dish status: online / offline, latency, ping drop, obstruction, uptime, current throughput,
     Wi-Fi clients and software version;
   - active dish / router alerts and Starlink outages;
-  - service-line nickname, plan and subscription state.
+  - service-line nickname, plan and subscription state;
+  - a speed test (ping, jitter, download, upload) against Cloudflare's speed-test servers, also
+    in the tray menu. It runs 4 parallel streams for 8 s each way and shows how much data it used
+    (typically a few hundred MB).
 - Refreshes every 15 minutes (configurable), when the flyout opens, and on demand. While the
   flyout is open, dish telemetry is re-fetched every 15 s. That's how often the dish reports;
   each sample reaches Starlink's API about 30–45 s later, and the flyout shows its age.

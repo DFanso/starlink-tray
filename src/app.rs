@@ -1,6 +1,9 @@
 //! Application state: polling, tray updates, popup and sign-in windows.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
+};
 
 use chrono::{Local, Utc};
 use futures::StreamExt as _;
@@ -11,6 +14,7 @@ use crate::{
     popup::Popup,
     session::{self, ORIGIN, Session, SignIn, is_signed_in},
     settings::{self, Settings},
+    speedtest::{self, SpeedResult},
     starlink::{self, Ids, Outcome},
     status::{ServiceInfo, Telemetry},
     tray::{Tray, TrayAction},
@@ -31,6 +35,8 @@ pub struct Snapshot {
     pub telemetry: Option<Telemetry>,
     pub service: Option<ServiceInfo>,
     pub outage: bool,
+    #[serde(default)]
+    pub speedtest: Option<SpeedResult>,
 }
 
 /// Overall connection health, used for the tray dot and the popup status pill.
@@ -75,6 +81,9 @@ pub struct AppState {
     pub data: Snapshot,
     pub status: Status,
     pub busy: bool,
+    /// Running speed test, if any.
+    pub speed_run: Option<Arc<speedtest::Run>>,
+    pub speed_error: Option<String>,
     /// A live telemetry poll (popup open) is in flight.
     live_busy: bool,
     pub last_refresh: Option<Instant>,
@@ -105,6 +114,8 @@ impl AppState {
             status: Status::Ok,
             busy: false,
             live_busy: false,
+            speed_run: None,
+            speed_error: None,
             last_refresh: None,
             popup_closed_at: None,
             session: None,
@@ -211,6 +222,12 @@ impl AppState {
             match action {
                 TrayAction::TogglePopup => self.toggle_popup(cx),
                 TrayAction::Refresh => self.refresh(cx),
+                TrayAction::SpeedTest => {
+                    self.start_speedtest(cx);
+                    if self.popup.is_none() {
+                        self.toggle_popup(cx);
+                    }
+                }
                 TrayAction::OpenAccount => self.open_account(cx),
                 TrayAction::SignIn => self.open_sign_in(cx),
                 TrayAction::ToggleIconUsage => {
@@ -288,6 +305,69 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    pub fn start_speedtest(&mut self, cx: &mut Context<Self>) {
+        if self.speed_run.is_some() {
+            return;
+        }
+        let run = Arc::new(speedtest::Run::default());
+        self.speed_run = Some(run.clone());
+        self.speed_error = None;
+        cx.notify();
+
+        let (tx, mut rx) = futures::channel::oneshot::channel();
+        let worker = run.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(speedtest::run(&worker));
+        });
+        log::info!("speed test started");
+        cx.spawn(async move |this, cx| {
+            let result = loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                match rx.try_recv() {
+                    Ok(Some(r)) => break r,
+                    Ok(None) => {
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => break Err(anyhow::anyhow!("speed test stopped")),
+                }
+            };
+            this.update(cx, |s, cx| {
+                s.speed_run = None;
+                match result {
+                    Ok(r) => {
+                        log::info!(
+                            "speed test: down {:.1} up {:.1} Mbps, ping {:.0} ms, {} MB via {:?}",
+                            r.down_mbps,
+                            r.up_mbps,
+                            r.ping_ms,
+                            r.bytes / 1_000_000,
+                            r.server
+                        );
+                        s.data.speedtest = Some(r);
+                        settings::save_cache(&s.data);
+                        s.update_tray();
+                    }
+                    Err(e) if e.to_string() == "cancelled" => {}
+                    Err(e) => {
+                        log::warn!("speed test failed: {e:#}");
+                        s.speed_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn stop_speedtest(&mut self) {
+        if let Some(run) = &self.speed_run {
+            run.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Re-fetches only dish / router telemetry (cheap; used while the popup is open).

@@ -8,6 +8,7 @@ mod instance;
 mod popup;
 mod session;
 mod settings;
+mod speedtest;
 mod starlink;
 mod status;
 mod tray;

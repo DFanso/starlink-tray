@@ -16,6 +16,7 @@ use crate::{
 pub enum TrayAction {
     TogglePopup,
     Refresh,
+    SpeedTest,
     OpenAccount,
     SignIn,
     ToggleIconUsage,
@@ -28,6 +29,7 @@ pub struct Tray {
     status: MenuItem,
     show: MenuItem,
     refresh: MenuItem,
+    speedtest: MenuItem,
     open: MenuItem,
     sign_in: MenuItem,
     icon_usage: CheckMenuItem,
@@ -89,6 +91,7 @@ impl Tray {
         let status = MenuItem::new("Loading…", false, None);
         let show = MenuItem::new("Show usage", true, None);
         let refresh = MenuItem::new("Refresh now", true, None);
+        let speedtest = MenuItem::new("Run speed test", true, None);
         let open = MenuItem::new("Open Starlink account", true, None);
         let sign_in = MenuItem::new("Sign in / switch account…", true, None);
         let icon_usage = CheckMenuItem::new("Show GB on tray icon", !MAC, show_usage && !MAC, None);
@@ -101,6 +104,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &show,
             &refresh,
+            &speedtest,
             &open,
             &sign_in,
             &PredefinedMenuItem::separator(),
@@ -126,7 +130,7 @@ impl Tray {
         }
         let icon = builder.build()?;
 
-        Ok(Self { icon, status, show, refresh, open, sign_in, icon_usage, start_at_login, quit })
+        Ok(Self { icon, status, show, refresh, speedtest, open, sign_in, icon_usage, start_at_login, quit })
     }
 
     pub fn update(&self, data: &Snapshot, status: &Status, busy: bool, show_usage: bool) {
@@ -208,6 +212,8 @@ impl Tray {
                 TrayAction::TogglePopup
             } else if id == self.refresh.id() {
                 TrayAction::Refresh
+            } else if id == self.speedtest.id() {
+                TrayAction::SpeedTest
             } else if id == self.open.id() {
                 TrayAction::OpenAccount
             } else if id == self.sign_in.id() {
