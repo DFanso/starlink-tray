@@ -115,9 +115,11 @@ Requirements:
   clicks, so use **Show usage** in the icon's menu.
 
 CI builds the Linux binary on a self-hosted runner (labels `self-hosted, Linux, starlink-tray`)
-on every push; it's available as a workflow artifact. Windows and macOS builds run on
-GitHub-hosted runners when the repository variable `HOSTED_RUNNERS` is `true`. Pushing a `v*` tag
-attaches the binaries to a GitHub release.
+on every push; it's available as a workflow artifact. The macOS app is built on a self-hosted
+macOS runner (labels `self-hosted, macOS, X64`) as one universal binary (Intel and Apple silicon),
+bundled into `Starlink-Tray-macos-universal.zip`. Windows builds run on GitHub-hosted runners when
+the repository variable `HOSTED_RUNNERS` is `true`. Pushing a `v*` tag attaches the binaries to a
+GitHub release.
 
 ## Files
 

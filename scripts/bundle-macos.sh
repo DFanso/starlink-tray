@@ -1,10 +1,11 @@
 #!/bin/sh
 # Wraps the release binary in "Starlink Tray.app" (menu-bar only, no Dock icon) and zips it.
 #   cargo build --release && scripts/bundle-macos.sh   ->  target/release/Starlink-Tray-macos-arm64.zip
+# ARCH names the zip (default: this Mac's arch); CI sets ARCH=universal after lipo-ing both builds.
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64
+arch=${ARCH:-$(uname -m)}; [ "$arch" = x86_64 ] && arch=x64
 out=target/release
 app="$out/Starlink Tray.app"
 rm -rf "$app"
