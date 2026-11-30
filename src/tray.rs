@@ -159,11 +159,20 @@ impl Tray {
         if let Some((icon, template)) =
             make_icon(&Snapshot::default(), &Status::Ok, Health::Unknown, false)
         {
-            builder = if template {
-                builder.with_icon_templated(icon)
-            } else {
-                builder.with_icon(icon)
-            };
+            // The templated setters only exist on macOS.
+            #[cfg(target_os = "macos")]
+            {
+                builder = if template {
+                    builder.with_icon_templated(icon)
+                } else {
+                    builder.with_icon(icon)
+                };
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = template;
+                builder = builder.with_icon(icon);
+            }
         }
         let icon = builder.build()?;
 
@@ -194,11 +203,14 @@ impl Tray {
         notify: bool,
     ) {
         if let Some((icon, template)) = make_icon(data, status, health, show_usage) {
+            #[cfg(target_os = "macos")]
             let _ = if template {
                 self.icon.set_icon_templated(Some(icon))
             } else {
                 self.icon.set_icon(Some(icon))
             };
+            #[cfg(not(target_os = "macos"))]
+            let _ = (template, self.icon.set_icon(Some(icon)));
         }
 
         let status_line = match status {
