@@ -7,10 +7,10 @@ use tray_icon::{
 };
 
 use crate::{
-    app::Status,
+    app::{Health, Snapshot, Status},
     icon::{self, IconSpec},
     settings,
-    usage::{Usage, fmt_gb, icon_label},
+    usage::{fmt_gb, icon_label},
 };
 
 pub enum TrayAction {
@@ -18,6 +18,7 @@ pub enum TrayAction {
     Refresh,
     OpenAccount,
     SignIn,
+    ToggleIconUsage,
     ToggleStartAtLogin,
     Quit,
 }
@@ -29,6 +30,7 @@ pub struct Tray {
     refresh: MenuItem,
     open: MenuItem,
     sign_in: MenuItem,
+    icon_usage: CheckMenuItem,
     start_at_login: CheckMenuItem,
     quit: MenuItem,
 }
@@ -52,18 +54,44 @@ fn light_taskbar() -> bool {
     }
 }
 
-fn make_icon(label: &str, progress: Option<f64>, alert: bool) -> Option<Icon> {
-    let rgba = icon::render(&IconSpec { label, progress, alert, dark_text: light_taskbar() });
-    Icon::from_rgba(rgba, icon::SIZE, icon::SIZE).ok()
+/// Status dot colour: orange for "needs attention", red for "dish offline".
+fn dot(data: &Snapshot, status: &Status) -> Option<[u8; 3]> {
+    if matches!(status, Status::SignInRequired) {
+        return Some(icon::WARN);
+    }
+    match data.health() {
+        Health::Offline => Some(icon::BAD),
+        Health::Degraded => Some(icon::WARN),
+        Health::Online | Health::Unknown => None,
+    }
+}
+
+fn make_icon(data: &Snapshot, status: &Status, show_usage: bool) -> Option<Icon> {
+    let dot = dot(data, status);
+    let (rgba, w, h) = match (&data.usage, show_usage && !MAC) {
+        (Some(u), true) => {
+            let label = icon_label(u.total_gb);
+            let rgba = icon::render(&IconSpec {
+                label: &label,
+                progress: Some(u.cycle_fraction()),
+                alert: dot.is_some(),
+                dark_text: light_taskbar(),
+            });
+            (rgba, icon::SIZE, icon::SIZE)
+        }
+        _ => icon::logo(dot, MAC)?,
+    };
+    Icon::from_rgba(rgba, w, h).ok()
 }
 
 impl Tray {
-    pub fn new() -> Result<Self> {
+    pub fn new(show_usage: bool) -> Result<Self> {
         let status = MenuItem::new("Loading…", false, None);
         let show = MenuItem::new("Show usage", true, None);
         let refresh = MenuItem::new("Refresh now", true, None);
         let open = MenuItem::new("Open Starlink account", true, None);
         let sign_in = MenuItem::new("Sign in / switch account…", true, None);
+        let icon_usage = CheckMenuItem::new("Show GB on tray icon", !MAC, show_usage && !MAC, None);
         let start_at_login = CheckMenuItem::new("Start at login", true, settings::start_at_login(), None);
         let quit = MenuItem::new("Quit", true, None);
 
@@ -76,7 +104,9 @@ impl Tray {
             &open,
             &sign_in,
             &PredefinedMenuItem::separator(),
+            &icon_usage,
             &start_at_login,
+            &PredefinedMenuItem::separator(),
             &quit,
         ])?;
 
@@ -84,7 +114,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_tooltip("Starlink usage")
             .with_menu_on_left_click(false);
-        if let Some(icon) = make_icon("SL", None, false) {
+        if let Some(icon) = make_icon(&Snapshot::default(), &Status::Ok, false) {
             #[cfg(target_os = "macos")]
             {
                 builder = builder.with_icon_templated(icon);
@@ -96,65 +126,67 @@ impl Tray {
         }
         let icon = builder.build()?;
 
-        Ok(Self { icon, status, show, refresh, open, sign_in, start_at_login, quit })
+        Ok(Self { icon, status, show, refresh, open, sign_in, icon_usage, start_at_login, quit })
     }
 
-    pub fn update(&self, usage: Option<&Usage>, status: &Status, busy: bool) {
-        let alert = matches!(status, Status::SignInRequired);
-        let status_line = match status {
-            Status::Ok => None,
-            Status::SignInRequired => Some("Sign-in required".to_string()),
-            Status::Error(e) => Some(format!("Couldn't refresh: {e}")),
-        };
-
-        let (label, progress) = match usage {
-            Some(u) if !MAC => (icon_label(u.total_gb), Some(u.cycle_fraction())),
-            _ => ("SL".to_string(), None),
-        };
-        let icon = make_icon(&label, progress, alert);
+    pub fn update(&self, data: &Snapshot, status: &Status, busy: bool, show_usage: bool) {
+        let icon = make_icon(data, status, show_usage);
         #[cfg(target_os = "macos")]
         let _ = self.icon.set_icon_templated(icon);
         #[cfg(not(target_os = "macos"))]
         let _ = self.icon.set_icon(icon);
 
+        let status_line = match status {
+            Status::Ok => None,
+            Status::SignInRequired => Some("Sign-in required".to_string()),
+            Status::Error(e) => Some(format!("Couldn't refresh: {e}")),
+        };
+        let dish = data.telemetry.as_ref().and_then(|t| t.dish.as_ref());
+        let health = match data.health() {
+            Health::Offline => Some("Dish offline".to_string()),
+            Health::Online | Health::Degraded => dish
+                .and_then(|d| d.latency_ms)
+                .map(|ms| format!("Online · {ms:.0} ms")),
+            Health::Unknown => None,
+        };
+
         // Text next to the icon (macOS menu bar, Linux AppIndicator label).
         if cfg!(any(target_os = "macos", target_os = "linux")) {
-            let title = match usage {
-                Some(u) => format!("{}{}", fmt_gb(u.total_gb), if alert { " ⚠" } else { "" }),
-                None if alert => "Sign in".to_string(),
-                None => String::new(),
+            let title = match (&data.usage, status) {
+                (_, Status::SignInRequired) => "Sign in".to_string(),
+                (Some(u), _) => fmt_gb(u.total_gb),
+                (None, _) => String::new(),
             };
             self.icon.set_title(Some(title));
         }
 
-        let tooltip = match usage {
+        let tooltip = match &data.usage {
             Some(u) => {
                 let left = u.days_left().ceil() as i64;
-                format!(
-                    "Starlink: {} this cycle\nToday {} · {left} day{} left\n{}",
-                    fmt_gb(u.total_gb),
-                    fmt_gb(u.today_gb()),
-                    if left == 1 { "" } else { "s" },
-                    status_line.clone().unwrap_or_else(|| format!("Updated {}", u.fetched_at.format("%H:%M")))
-                )
+                let mut lines = vec![
+                    format!("Starlink: {} this cycle", fmt_gb(u.total_gb)),
+                    format!("Today {} · {left} day{} left", fmt_gb(u.today_gb()), if left == 1 { "" } else { "s" }),
+                ];
+                lines.extend(health.clone());
+                lines.extend(status_line.clone());
+                lines.join("\n")
             }
             None => format!(
                 "Starlink usage\n{}",
                 status_line.clone().unwrap_or_else(|| if busy { "Loading…".into() } else { "No data yet".into() })
             ),
         };
+        // Windows limits tooltips to 127 characters.
         let tooltip: String = tooltip.chars().take(120).collect();
         let _ = self.icon.set_tooltip(Some(tooltip));
 
-        self.status.set_text(match usage {
-            Some(u) => format!("{} used · updated {}", fmt_gb(u.total_gb), u.fetched_at.format("%H:%M")),
-            None => status_line.unwrap_or_else(|| "Loading…".into()),
+        self.status.set_text(match (&data.usage, status_line) {
+            (_, Some(s)) => s,
+            (Some(u), None) => format!("{} used · {}", fmt_gb(u.total_gb), health.unwrap_or_else(|| "updated".into())),
+            (None, None) => "Loading…".into(),
         });
+        self.icon_usage.set_checked(show_usage && !MAC);
         self.start_at_login.set_checked(settings::start_at_login());
-    }
-
-    pub fn set_start_at_login_checked(&self, checked: bool) {
-        self.start_at_login.set_checked(checked);
     }
 
     /// Drains pending tray / menu events.
@@ -180,6 +212,8 @@ impl Tray {
                 TrayAction::OpenAccount
             } else if id == self.sign_in.id() {
                 TrayAction::SignIn
+            } else if id == self.icon_usage.id() {
+                TrayAction::ToggleIconUsage
             } else if id == self.start_at_login.id() {
                 TrayAction::ToggleStartAtLogin
             } else if id == self.quit.id() {

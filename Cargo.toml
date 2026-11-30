@@ -18,6 +18,7 @@ chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 futures = "0.3"
 auto-launch = "0.6.0"
+png = "0.18"
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"
@@ -32,3 +33,7 @@ raw-window-handle = "0.6"
 lto = "thin"
 codegen-units = 4
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }

@@ -2,14 +2,17 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::{Local, Utc};
 use futures::StreamExt as _;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     popup::Popup,
     session::{self, ORIGIN, Session, SignIn, is_signed_in},
     settings::{self, Settings},
     starlink::{self, Ids, Outcome},
+    status::{ServiceInfo, Telemetry},
     tray::{Tray, TrayAction},
     usage::Usage,
 };
@@ -21,18 +24,62 @@ pub enum Status {
     Error(String),
 }
 
+/// Last known data, also cached on disk so the UI has something to show at start-up.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub usage: Option<Usage>,
+    pub telemetry: Option<Telemetry>,
+    pub service: Option<ServiceInfo>,
+    pub outage: bool,
+}
+
+/// Overall connection health, used for the tray dot and the popup status pill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Health {
+    Unknown,
+    Online,
+    Degraded,
+    Offline,
+}
+
+impl Snapshot {
+    pub fn alerts(&self) -> Vec<String> {
+        let t = self.telemetry.as_ref();
+        t.and_then(|t| t.dish.as_ref())
+            .map(|d| d.alerts.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .chain(t.and_then(|t| t.router.as_ref()).map(|r| r.alerts.clone()).unwrap_or_default())
+            .collect()
+    }
+
+    pub fn health(&self) -> Health {
+        let Some(dish) = self.telemetry.as_ref().and_then(|t| t.dish.as_ref()) else {
+            return Health::Unknown;
+        };
+        if !dish.online_at(Utc::now()) {
+            Health::Offline
+        } else if self.outage || !self.alerts().is_empty() {
+            Health::Degraded
+        } else {
+            Health::Online
+        }
+    }
+}
+
 pub struct AppState {
     pub settings: Settings,
-    pub usage: Option<Usage>,
+    pub data: Snapshot,
     pub status: Status,
     pub busy: bool,
+    pub last_refresh: Option<Instant>,
     pub popup_closed_at: Option<Instant>,
     session: Option<Entity<Session>>,
     ids: Ids,
     tray: Option<Tray>,
     popup: Option<AnyWindowHandle>,
     sign_in: Option<WindowHandle<SignIn>>,
-    /// The user was already shown the sign-in window once for this "signed out" episode.
+    /// The sign-in window was already opened automatically for this "signed out" episode.
     sign_in_prompted: bool,
 }
 
@@ -47,12 +94,12 @@ impl AppState {
     }
 
     fn new(cx: &mut Context<Self>) -> Self {
-        let settings = Settings::load();
         let mut this = Self {
-            settings,
-            usage: settings::load_cache(),
+            settings: Settings::load(),
+            data: settings::load_cache().unwrap_or_default(),
             status: Status::Ok,
             busy: false,
+            last_refresh: None,
             popup_closed_at: None,
             session: None,
             ids: Ids::default(),
@@ -72,7 +119,7 @@ impl AppState {
             }
         }
 
-        match Tray::new() {
+        match Tray::new(this.settings.icon_shows_usage) {
             Ok(t) => this.tray = Some(t),
             Err(e) => {
                 log::error!("tray icon failed: {e:#}");
@@ -92,17 +139,24 @@ impl AppState {
         })
         .detach();
 
-        // Periodic refresh (first one shortly after start-up).
+        // Periodic refresh (first one shortly after start-up). Also re-renders the tray every
+        // minute so "online" / cycle progress stay current between refreshes.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |s, cx| s.refresh(cx));
             loop {
-                let Ok(minutes) = this.update(cx, |s, cx| {
-                    s.refresh(cx);
-                    s.settings.refresh_minutes.max(1)
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let Ok(()) = this.update(cx, |s, cx| {
+                    let every = Duration::from_secs(s.settings.refresh_minutes.max(1) * 60);
+                    if s.last_refresh.is_none_or(|t| t.elapsed() >= every) {
+                        s.refresh(cx);
+                    } else {
+                        s.update_tray();
+                        cx.notify();
+                    }
                 }) else {
                     break;
                 };
-                cx.background_executor().timer(Duration::from_secs(minutes * 60)).await;
             }
         })
         .detach();
@@ -112,11 +166,14 @@ impl AppState {
 
     fn update_tray(&self) {
         if let Some(tray) = &self.tray {
-            tray.update(self.usage.as_ref(), &self.status, self.busy);
+            tray.update(&self.data, &self.status, self.busy, self.settings.icon_shows_usage);
         }
     }
 
     fn poll_tray(&mut self, cx: &mut Context<Self>) {
+        if crate::instance::show_requested() && self.popup.is_none() {
+            self.toggle_popup(cx);
+        }
         let Some(tray) = &self.tray else { return };
         for action in tray.poll() {
             match action {
@@ -124,14 +181,17 @@ impl AppState {
                 TrayAction::Refresh => self.refresh(cx),
                 TrayAction::OpenAccount => self.open_account(cx),
                 TrayAction::SignIn => self.open_sign_in(cx),
+                TrayAction::ToggleIconUsage => {
+                    self.settings.icon_shows_usage = !self.settings.icon_shows_usage;
+                    self.settings.save();
+                    self.update_tray();
+                }
                 TrayAction::ToggleStartAtLogin => {
                     let enable = !settings::start_at_login();
                     if let Err(e) = settings::set_start_at_login(enable) {
                         log::error!("start-at-login: {e:#}");
                     }
-                    if let Some(tray) = &self.tray {
-                        tray.set_start_at_login_checked(settings::start_at_login());
-                    }
+                    self.update_tray();
                 }
                 TrayAction::Quit => cx.quit(),
             }
@@ -144,6 +204,7 @@ impl AppState {
             return;
         }
         self.busy = true;
+        self.last_refresh = Some(Instant::now());
         self.update_tray();
         cx.notify();
 
@@ -155,10 +216,22 @@ impl AppState {
                 s.busy = false;
                 s.ids = ids;
                 match result {
-                    Ok(Outcome::Usage(u)) => {
-                        log::info!("usage: {:.1} GB this cycle", u.total_gb);
-                        settings::save_cache(&u);
-                        s.usage = Some(u);
+                    Ok(Outcome::Data(usage, extras)) => {
+                        log::info!(
+                            "usage {:.1} GB; dish online: {:?}",
+                            usage.total_gb,
+                            extras.telemetry.as_ref().and_then(|t| t.dish.as_ref()).map(|d| d.online())
+                        );
+                        s.data.usage = Some(usage);
+                        // Keep previous telemetry / service info if this round failed to get them.
+                        if extras.telemetry.is_some() {
+                            s.data.telemetry = extras.telemetry;
+                        }
+                        if extras.service.is_some() {
+                            s.data.service = extras.service;
+                        }
+                        s.data.outage = extras.outage;
+                        settings::save_cache(&s.data);
                         s.status = Status::Ok;
                         s.sign_in_prompted = false;
                     }
@@ -186,11 +259,21 @@ impl AppState {
     }
 
     pub fn open_account(&mut self, cx: &mut Context<Self>) {
-        let url = match &self.usage {
+        let url = match &self.data.usage {
             Some(u) => format!("{ORIGIN}/account/service-line/{}", u.service_line),
             None => session::ACCOUNT_URL.to_string(),
         };
         cx.open_url(&url);
+    }
+
+    /// "Updated 11:32" / "Updated Nov 29 22:10".
+    pub fn updated_label(&self) -> Option<String> {
+        let at = self.data.usage.as_ref()?.fetched_at;
+        Some(if at.date_naive() == Local::now().date_naive() {
+            format!("Updated {}", at.format("%H:%M"))
+        } else {
+            format!("Updated {}", at.format("%b %-d %H:%M"))
+        })
     }
 
     fn toggle_popup(&mut self, cx: &mut Context<Self>) {
@@ -203,6 +286,10 @@ impl AppState {
         // immediately reopen it from that same click.
         if self.popup_closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
+        }
+        // Opening the popup is a good moment to freshen dish status.
+        if self.last_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+            self.refresh(cx);
         }
         let state = cx.entity();
         cx.defer(move |cx| match Popup::open(state.clone(), cx) {

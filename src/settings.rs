@@ -9,7 +9,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::usage::Usage;
 
 pub const APP_NAME: &str = "starlink-tray";
 
@@ -20,11 +19,13 @@ pub struct Settings {
     pub refresh_minutes: u64,
     /// Optional service line override (e.g. `SL-DF-...`). Auto-detected when empty.
     pub service_line: Option<String>,
+    /// Draw the GB used on the tray icon instead of the Starlink logo.
+    pub icon_shows_usage: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { refresh_minutes: 15, service_line: None }
+        Self { refresh_minutes: 15, service_line: None, icon_shows_usage: false }
     }
 }
 
@@ -66,14 +67,14 @@ impl Settings {
     }
 }
 
-pub fn load_cache() -> Option<Usage> {
-    let text = fs::read_to_string(data_dir().join("last-usage.json")).ok()?;
+pub fn load_cache<T: serde::de::DeserializeOwned>() -> Option<T> {
+    let text = fs::read_to_string(data_dir().join("last-snapshot.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-pub fn save_cache(usage: &Usage) {
-    if let Ok(text) = serde_json::to_string(usage) {
-        let _ = fs::write(data_dir().join("last-usage.json"), text);
+pub fn save_cache<T: Serialize>(value: &T) {
+    if let Ok(text) = serde_json::to_string(value) {
+        let _ = fs::write(data_dir().join("last-snapshot.json"), text);
     }
 }
 
@@ -113,12 +114,18 @@ impl log::Log for FileLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
+        let message = record.args().to_string();
+        // wry builds WebView2 synchronously with a nested message loop, during which GPUI
+        // reports (harmless) re-entrancy errors for every frame. Keep them out of the log.
+        if message.contains("RefCell already borrowed") {
+            return;
+        }
         let line = format!(
             "{} {:5} {}: {}\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             record.level(),
             record.target(),
-            record.args()
+            message
         );
         if cfg!(debug_assertions) {
             eprint!("{line}");

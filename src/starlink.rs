@@ -8,13 +8,22 @@ use serde_json::Value;
 
 use crate::{
     session::{Session, is_signed_in},
+    status::{ServiceInfo, Telemetry, parse_outage},
     usage::Usage,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Everything besides usage. Each part is optional: a failure there should not hide usage.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    pub telemetry: Option<Telemetry>,
+    pub service: Option<ServiceInfo>,
+    pub outage: bool,
+}
+
 pub enum Outcome {
-    Usage(Usage),
+    Data(Usage, Extras),
     SignInRequired,
 }
 
@@ -100,5 +109,30 @@ pub async fn get_usage(
     if !r.is_json_ok() {
         bail!("usage request failed (HTTP {})", r.status);
     }
-    Ok(Outcome::Usage(Usage::parse(&r.body, &service_line)?))
+    let usage = Usage::parse(&r.body, &service_line)?;
+
+    let mut extras = Extras::default();
+    match Session::fetch(session, &format!("/api/webagg/v2/accounts/service-line/{service_line}"), TIMEOUT, cx).await {
+        Ok(r) if r.is_json_ok() => extras.service = ServiceInfo::parse(&r.body).ok(),
+        Ok(r) => log::warn!("service line: HTTP {}", r.status),
+        Err(e) => log::warn!("service line: {e:#}"),
+    }
+    if let Some(service) = extras.service.as_ref().filter(|s| !s.device_ids.is_empty()) {
+        let body = service.telemetry_request();
+        match Session::post_json(session, "/api/device-data/cache/v1/telemetry/external", &body, TIMEOUT, cx).await {
+            Ok(r) if r.is_json_ok() => match Telemetry::parse(&r.body) {
+                Ok(t) => extras.telemetry = Some(t),
+                Err(e) => log::warn!("telemetry: {e:#}"),
+            },
+            Ok(r) => log::warn!("telemetry: HTTP {}", r.status),
+            Err(e) => log::warn!("telemetry: {e:#}"),
+        }
+    }
+    if let Ok(r) = Session::fetch(session, "/api/webagg/v1/public/outages", TIMEOUT, cx).await
+        && r.is_json_ok()
+    {
+        extras.outage = parse_outage(&r.body);
+    }
+
+    Ok(Outcome::Data(usage, extras))
 }

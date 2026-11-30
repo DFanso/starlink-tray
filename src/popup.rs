@@ -1,6 +1,6 @@
 //! The flyout shown next to the tray / menu-bar icon.
 
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use anyhow::Result;
 use chrono::{Local, Utc};
@@ -13,15 +13,18 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::{
-    app::{AppState, Status},
+    app::{AppState, Health, Status},
+    icon::LOGO_48_PNG,
+    status::{fmt_duration, humanize},
     usage::{Usage, fmt_gb},
 };
 
-const WIDTH: f32 = 360.;
-const HEIGHT: f32 = 392.;
+const WIDTH: f32 = 380.;
+const HEIGHT: f32 = 640.;
 
 pub struct Popup {
     state: Entity<AppState>,
+    logo: Arc<Image>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,7 +72,11 @@ impl Popup {
         ];
         #[cfg(windows)]
         win_focus::watch(window, cx);
-        Self { state, _subscriptions: subscriptions }
+        Self {
+            state,
+            logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_48_PNG.to_vec())),
+            _subscriptions: subscriptions,
+        }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,96 +117,132 @@ fn popup_bounds(cx: &App) -> Bounds<Pixels> {
     Bounds::new(point(x, y), size)
 }
 
+/// Small caps section label.
+fn section(label: &'static str, color: Hsla) -> Div {
+    div().text_xs().font_semibold().text_color(color).child(label)
+}
+
+/// A metric: value on top, label below.
+fn metric(value: impl Into<SharedString>, label: &'static str, fg: Hsla, muted: Hsla) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .child(div().text_base().font_semibold().text_color(fg).truncate().child(value.into()))
+        .child(div().text_xs().text_color(muted).child(label))
+}
+
 impl Render for Popup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, muted, border, bg) = (theme.foreground, theme.muted_foreground, theme.border, theme.background);
-        let (accent, warning) = (theme.blue, theme.warning);
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let bg = theme.background;
+        let card = theme.secondary;
+        let accent = theme.blue;
+        let (green, warning, danger) = (theme.success, theme.warning, theme.danger);
+        let radius = theme.radius_lg;
+
         let state = self.state.read(cx);
         let busy = state.busy;
-        let usage = state.usage.clone();
+        let data = state.data.clone();
         let status = state.status.clone();
+        let updated = if busy { Some("Refreshing…".to_string()) } else { state.updated_label() };
+        let health = data.health();
+        let alerts = data.alerts();
+        let dish = data.telemetry.as_ref().and_then(|t| t.dish.clone());
+        let router = data.telemetry.as_ref().and_then(|t| t.router.clone());
 
-        let updated = match (&usage, busy) {
-            (_, true) => "Refreshing…".to_string(),
-            (Some(u), false) => format!("Updated {}", u.fetched_at.format("%H:%M")),
-            (None, false) => String::new(),
+        // ── Header: logo · nickname / plan · actions
+        let title = data
+            .service
+            .as_ref()
+            .and_then(|s| s.nickname.clone())
+            .unwrap_or_else(|| "Starlink".to_string());
+        let subtitle = match &data.service {
+            Some(s) => format!("{} · {}", s.plan.clone().unwrap_or_else(|| "Starlink".into()), s.state_label()),
+            None => "Data usage".to_string(),
         };
-
         let header = h_flex()
-            .justify_between()
+            .gap_3()
             .items_center()
-            .child(div().text_xs().font_semibold().text_color(muted).child("STARLINK · DATA USAGE"))
+            .child(img(self.logo.clone()).size(px(32.)).rounded_full())
             .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(div().text_xs().text_color(muted).child(updated))
-                    .child(
-                        Button::new("refresh")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::RefreshCw)
-                            .loading(busy)
-                            .tooltip("Refresh now")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.refresh(cx));
-                            })),
-                    )
-                    .child(
-                        Button::new("open")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::ExternalLink)
-                            .tooltip("Open Starlink account")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.open_account(cx));
-                            })),
-                    ),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_base().font_semibold().text_color(fg).truncate().child(title))
+                    .child(div().text_xs().text_color(muted).child(subtitle)),
+            )
+            .child(
+                Button::new("refresh")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .loading(busy)
+                    .tooltip("Refresh now")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.refresh(cx));
+                    })),
+            )
+            .child(
+                Button::new("open")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ExternalLink)
+                    .tooltip("Open Starlink account")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.open_account(cx));
+                    })),
             );
 
-        let status_row = match &status {
-            Status::Ok => None,
-            Status::SignInRequired => Some(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .text_sm()
-                            .text_color(warning)
-                            .child(Icon::new(IconName::TriangleAlert).small())
-                            .child("Sign-in required"),
-                    )
-                    .child(
-                        Button::new("sign-in")
-                            .primary()
-                            .small()
-                            .label("Sign in")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.remove_window();
-                                this.state.update(cx, |s, cx| s.open_sign_in(cx));
-                            })),
-                    )
-                    .into_any_element(),
+        // ── Status pill
+        let (pill_color, pill_text) = match health {
+            Health::Online => (
+                green,
+                match dish.as_ref().and_then(|d| d.latency_ms) {
+                    Some(ms) => format!("Online · {ms:.0} ms"),
+                    None => "Online".into(),
+                },
             ),
-            Status::Error(e) => Some(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("Couldn't refresh: {e}"))
-                    .into_any_element(),
+            Health::Degraded => (
+                warning,
+                if data.outage { "Outage reported".into() } else { "Online · needs attention".into() },
             ),
+            Health::Offline => (
+                danger,
+                match dish.as_ref().and_then(|d| d.reported_at) {
+                    Some(t) => format!("Offline · last seen {}", t.with_timezone(&Local).format("%b %-d %H:%M")),
+                    None => "Offline".into(),
+                },
+            ),
+            Health::Unknown => (muted, "Status unknown".into()),
         };
+        let status_row = h_flex()
+            .justify_between()
+            .items_center()
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(pill_color.opacity(0.14))
+                    .child(div().size(px(7.)).rounded_full().bg(pill_color))
+                    .child(div().text_xs().font_medium().text_color(pill_color).child(pill_text)),
+            )
+            .children(updated.map(|u| div().text_xs().text_color(muted).child(u)));
 
-        let body = match usage {
+        // ── Usage card
+        let usage_card = match data.usage.clone() {
             None => v_flex()
-                .flex_1()
+                .h(px(260.))
                 .items_center()
                 .justify_center()
+                .rounded(radius)
+                .bg(card)
                 .text_color(muted)
                 .child(if busy { "Loading…" } else { "No data yet" })
                 .into_any_element(),
@@ -207,37 +250,34 @@ impl Render for Popup {
                 let now = Utc::now();
                 let left = u.days_left_at(now).ceil() as i64;
                 let subtitle = match u.limit_gb {
-                    Some(limit) => format!("of {} used this billing cycle", fmt_gb(limit)),
-                    None => "used this billing cycle · unlimited plan".to_string(),
-                };
-                let stat = |value: String, label: &'static str| {
-                    v_flex()
-                        .flex_1()
-                        .gap_0p5()
-                        .child(div().text_lg().font_semibold().text_color(fg).child(value))
-                        .child(div().text_xs().text_color(muted).child(label))
+                    Some(limit) => format!("of {} this billing cycle", fmt_gb(limit)),
+                    None => "this billing cycle · unlimited".to_string(),
                 };
                 let days = Self::days(&u);
                 let faint = muted.opacity(0.25);
-                let past = accent.opacity(0.6);
+                let past = accent.opacity(0.55);
+                let progress = u.cycle_fraction() as f32;
 
                 v_flex()
-                    .flex_1()
                     .gap_3()
+                    .p_4()
+                    .rounded(radius)
+                    .bg(card)
+                    .child(section("DATA USED", muted))
                     .child(
                         v_flex()
                             .child(div().text_3xl().font_semibold().text_color(fg).child(fmt_gb(u.total_gb)))
-                            .child(div().text_sm().text_color(muted).child(subtitle)),
+                            .child(div().text_xs().text_color(muted).child(subtitle)),
                     )
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(stat(fmt_gb(u.today_gb()), "Today (UTC)"))
-                            .child(stat(fmt_gb(u.avg_per_day_at(now)), "Avg / day"))
-                            .child(stat(fmt_gb(u.projected_gb()), "Projected")),
+                            .child(metric(fmt_gb(u.today_gb()), "Today (UTC)", fg, muted))
+                            .child(metric(fmt_gb(u.avg_per_day_at(now)), "Avg / day", fg, muted))
+                            .child(metric(fmt_gb(u.projected_gb()), "Projected", fg, muted)),
                     )
                     .child(
-                        div().h(px(120.)).w_full().child(
+                        div().h(px(110.)).w_full().child(
                             BarChart::new(days)
                                 .id("daily-usage")
                                 .band(|d: &Day| d.label.clone())
@@ -263,31 +303,156 @@ impl Render for Popup {
                                 }),
                         ),
                     )
+                    // Billing-cycle progress
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(u.cycle_start.with_timezone(&Local).format("%b %-d").to_string())
-                            .child(if left == 1 { "1 day left".to_string() } else { format!("{left} days left") })
-                            .child(u.cycle_end.with_timezone(&Local).format("%b %-d").to_string()),
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .h(px(4.))
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(faint)
+                                    .child(div().h_full().w(relative(progress)).rounded_full().bg(accent)),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(u.cycle_start.with_timezone(&Local).format("%b %-d").to_string())
+                                    .child(if left == 1 { "1 day left".to_string() } else { format!("{left} days left") })
+                                    .child(u.cycle_end.with_timezone(&Local).format("%b %-d").to_string()),
+                            ),
                     )
                     .into_any_element()
             }
         };
 
+        // ── Dish card
+        let dish_card = dish.as_ref().map(|d| {
+            let opt = |v: Option<String>| v.unwrap_or_else(|| "–".into());
+            let throughput = match (d.downlink_mbps, d.uplink_mbps) {
+                (Some(dn), Some(up)) => format!("↓{dn:.1} ↑{up:.1}"),
+                _ => "–".into(),
+            };
+            v_flex()
+                .gap_3()
+                .p_4()
+                .rounded(radius)
+                .bg(card)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(section("DISH", muted))
+                        .children(d.software.clone().map(|v| div().text_xs().text_color(muted).child(v))),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(metric(opt(d.latency_ms.map(|v| format!("{v:.0} ms"))), "Latency", fg, muted))
+                        .child(metric(opt(d.ping_drop.map(|v| format!("{:.1}%", v * 100.0))), "Ping drop", fg, muted))
+                        .child(metric(opt(d.obstruction_pct.map(|v| format!("{v:.3}%"))), "Obstructed", fg, muted)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(metric(opt(d.uptime_s.map(fmt_duration)), "Uptime", fg, muted))
+                        .child(metric(throughput, "Mbps now", fg, muted))
+                        .child(metric(
+                            opt(router.as_ref().and_then(|r| r.clients).map(|c| c.to_string())),
+                            "Wi-Fi clients",
+                            fg,
+                            muted,
+                        )),
+                )
+        });
+
+        // ── Alerts
+        let alert_rows: Vec<_> = data
+            .outage
+            .then(|| "Starlink reports an outage in your area".to_string())
+            .into_iter()
+            .chain(alerts.iter().map(|a| humanize(a)))
+            .map(|text| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(radius)
+                    .bg(warning.opacity(0.12))
+                    .text_xs()
+                    .text_color(warning)
+                    .child(Icon::new(IconName::TriangleAlert).xsmall())
+                    .child(text)
+            })
+            .collect();
+
+        // ── Footer: sign-in / errors
+        let footer = match &status {
+            Status::Ok => None,
+            Status::SignInRequired => Some(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .rounded(radius)
+                    .bg(warning.opacity(0.12))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .text_sm()
+                            .text_color(warning)
+                            .child(Icon::new(IconName::TriangleAlert).small())
+                            .child("Sign-in required"),
+                    )
+                    .child(
+                        Button::new("sign-in")
+                            .primary()
+                            .small()
+                            .label("Sign in")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close(window, cx);
+                                this.state.update(cx, |s, cx| s.open_sign_in(cx));
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            Status::Error(e) => Some(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("Couldn't refresh: {e}"))
+                    .into_any_element(),
+            ),
+        };
+
         v_flex()
             .size_full()
-            .p_4()
-            .gap_3()
             .bg(bg)
             .text_color(fg)
             .border_1()
             .border_color(border)
-            .rounded(cx.theme().radius_lg)
-            .child(header)
-            .child(body)
-            .children(status_row)
+            .rounded(radius)
+            .overflow_hidden()
+            .child(
+                v_flex()
+                    .id("popup-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .gap_3()
+                    .child(header)
+                    .child(status_row)
+                    .child(usage_card)
+                    .children(dish_card)
+                    .children(alert_rows)
+                    .children(footer),
+            )
     }
 }
 

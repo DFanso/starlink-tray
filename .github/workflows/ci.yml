@@ -10,37 +10,35 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-jobs:
-  build:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            os: windows-latest
-            bin: starlink-tray.exe
-          - name: macos-arm64
-            os: macos-latest
-            bin: starlink-tray
-          - name: linux-x64
-            os: [self-hosted, starlink-tray]
-            bin: starlink-tray
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
+permissions:
+  contents: write
 
-      # The self-hosted Linux runner (kycdev-starlink-1) has these preinstalled; its user has no sudo.
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+jobs:
+  linux:
+    name: linux-x64 (self-hosted)
+    runs-on: [self-hosted, Linux, starlink-tray]
+    steps:
+      - uses: actions/checkout@v5
+
+      # The self-hosted runner (kycdev-starlink-1) has these preinstalled; its user has no sudo.
+      - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev libasound2-dev libgtk-3-dev \
-            libayatana-appindicator3-dev libxdo-dev \
-            vulkan-validationlayers libvulkan1
+          PKGS="gcc g++ clang pkg-config libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev libgtk-3-dev \
+            libayatana-appindicator3-dev libxdo-dev libvulkan1"
+          missing=$(dpkg-query -W -f='${Package} ${Status}\n' $PKGS 2>/dev/null | grep -v "install ok installed" | cut -d' ' -f1 || true)
+          for p in $PKGS; do dpkg-query -W "$p" >/dev/null 2>&1 || missing="$missing $p"; done
+          missing=$(echo $missing | tr ' ' '\n' | sort -u | tr '\n' ' ')
+          if [ -n "${missing// /}" ]; then
+            echo "Missing packages: $missing"
+            if sudo -n true 2>/dev/null; then
+              sudo apt-get update -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing
+            else
+              echo "::error::Install on the runner host: sudo apt-get install -y $missing"
+              exit 1
+            fi
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -52,7 +50,52 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
+        with:
+          name: starlink-tray-linux-x64
+          path: target/release/starlink-tray
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cp target/release/starlink-tray starlink-tray-linux-x64
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: starlink-tray-linux-x64
+          generate_release_notes: true
+
+  # GitHub-hosted builds. Enable by setting the repository variable HOSTED_RUNNERS=true
+  # (needs Actions minutes on the account).
+  hosted:
+    if: vars.HOSTED_RUNNERS == 'true'
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            bin: starlink-tray.exe
+          - name: macos-arm64
+            os: macos-latest
+            bin: starlink-tray
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v6
         with:
           name: starlink-tray-${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: cp target/release/${{ matrix.bin }} starlink-tray-${{ matrix.name }}${{ runner.os == 'Windows' && '.exe' || '' }}
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: starlink-tray-${{ matrix.name }}*
