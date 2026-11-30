@@ -49,7 +49,7 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: starlink-tray-linux-x64
           path: target/release/starlink-tray
@@ -86,7 +86,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: starlink-tray-${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
