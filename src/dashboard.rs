@@ -697,8 +697,31 @@ impl Dashboard {
                 )
         });
 
+        let export_note = self.state.read(cx).export_note.clone();
         let details = card(p)
-            .child(section("DISH", p.muted))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(section("DISH", p.muted))
+                    .child(
+                        Button::new("dash-export")
+                            .ghost()
+                            .small()
+                            .label("Export CSV")
+                            .tooltip("Save the last 15 minutes (one row per second) to Downloads")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.export_history(cx))
+                            })),
+                    ),
+            )
+            .children(export_note.map(|r| {
+                let (text, color) = match r {
+                    Ok(path) => (format!("Saved {}", path.display()), p.muted),
+                    Err(e) => (format!("Export failed: {e}"), p.danger),
+                };
+                div().text_xs().text_color(color).truncate().child(text)
+            }))
             .child(row("Hardware", l.hardware.clone(), p))
             .child(row("Software", l.software.clone(), p))
             .child(row(

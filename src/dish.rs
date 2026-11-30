@@ -299,6 +299,29 @@ pub struct Data {
     pub error: Option<String>,
 }
 
+impl History {
+    /// One row per second, oldest first; `end` is the time of the newest sample.
+    pub fn to_csv(&self, end: DateTime<Utc>) -> String {
+        let n = self.latency_ms.len();
+        let mut csv = String::from("time,download_mbps,upload_mbps,latency_ms,ping_drop,power_w\n");
+        for i in 0..n {
+            let t = end - chrono::Duration::seconds((n - 1 - i) as i64);
+            let get = |v: &Vec<f32>| v.get(i).copied().unwrap_or(0.0);
+            csv.push_str(&format!(
+                "{},{:.2},{:.2},{:.1},{:.3},{:.1}\n",
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%dT%H:%M:%S%:z"),
+                get(&self.down_mbps),
+                get(&self.up_mbps),
+                get(&self.latency_ms),
+                get(&self.ping_drop),
+                get(&self.power_w),
+            ));
+        }
+        csv
+    }
+}
+
 impl Data {
     /// Status that's recent enough to trust as "live".
     pub fn live(&self) -> Option<&Status> {
@@ -728,6 +751,36 @@ fn alert_names(a: pb::Alerts) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_csv() {
+        let h = History {
+            latency_ms: vec![30.0, 41.5],
+            ping_drop: vec![0.0, 1.0],
+            down_mbps: vec![12.345, 200.0],
+            up_mbps: vec![1.0, 2.0],
+            power_w: vec![40.0],
+            outages: vec![],
+        };
+        let csv = h.to_csv(Utc::now());
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            "time,download_mbps,upload_mbps,latency_ms,ping_drop,power_w"
+        );
+        assert!(
+            lines[1].ends_with(",12.35,1.00,30.0,0.000,40.0"),
+            "{}",
+            lines[1]
+        );
+        // A missing power sample reads as 0.
+        assert!(
+            lines[2].ends_with(",200.00,2.00,41.5,1.000,0.0"),
+            "{}",
+            lines[2]
+        );
+    }
+
     use super::*;
 
     #[test]

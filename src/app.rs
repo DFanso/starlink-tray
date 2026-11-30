@@ -100,6 +100,8 @@ pub struct AppState {
     /// Obstruction-map reset in flight, and the outcome of the last one.
     pub map_reset_busy: bool,
     pub map_reset_note: Option<Result<chrono::DateTime<Local>, String>>,
+    /// Where the last dish-history export went (or why it failed).
+    pub export_note: Option<Result<std::path::PathBuf, String>>,
     pub local: dish::Data,
     /// Obstruction map rendered for the popup.
     pub map_image: Option<Arc<Image>>,
@@ -147,6 +149,7 @@ impl AppState {
             sky: None,
             map_reset_busy: false,
             map_reset_note: None,
+            export_note: None,
             local: dish::Data::default(),
             map_image: None,
             last_refresh: None,
@@ -656,6 +659,40 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// Saves the dish's last 15 minutes (one row per second) as CSV in Downloads and shows it.
+    pub fn export_history(&mut self, cx: &mut Context<Self>) {
+        let result = (|| -> anyhow::Result<std::path::PathBuf> {
+            let h = self
+                .local
+                .history
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("no dish history yet"))?;
+            let end = self
+                .local
+                .status
+                .as_ref()
+                .and_then(|s| s.at)
+                .unwrap_or_else(Utc::now);
+            let csv = h.to_csv(end);
+            let dir = dirs::download_dir().unwrap_or_else(settings::data_dir);
+            let path = dir.join(format!(
+                "starlink-dish-{}.csv",
+                Local::now().format("%Y%m%d-%H%M%S")
+            ));
+            std::fs::write(&path, csv)?;
+            Ok(path)
+        })();
+        match &result {
+            Ok(path) => {
+                log::info!("exported dish history to {}", path.display());
+                cx.reveal_path(path);
+            }
+            Err(e) => log::warn!("export dish history: {e:#}"),
+        }
+        self.export_note = Some(result.map_err(|e| format!("{e:#}")));
+        cx.notify();
     }
 
     pub fn open_dashboard(&mut self, cx: &mut Context<Self>) {
