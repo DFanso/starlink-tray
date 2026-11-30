@@ -90,10 +90,19 @@ pub fn save_cache<T: Serialize>(value: &T) {
 
 fn auto_launch() -> anyhow::Result<auto_launch::AutoLaunch> {
     let exe = std::env::current_exe()?;
-    Ok(auto_launch::AutoLaunchBuilder::new()
-        .set_app_name(APP_NAME)
-        .set_app_path(&exe.to_string_lossy())
-        .build()?)
+    let mut builder = auto_launch::AutoLaunchBuilder::new();
+    builder.set_app_name(APP_NAME);
+    #[cfg(windows)]
+    {
+        // The Run key holds a command line: quote the path (it may contain spaces), and always
+        // register for this user, also when the app happens to run elevated.
+        builder
+            .set_app_path(&format!("\"{}\"", exe.to_string_lossy()))
+            .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser);
+    }
+    #[cfg(not(windows))]
+    builder.set_app_path(&exe.to_string_lossy());
+    Ok(builder.build()?)
 }
 
 pub fn start_at_login() -> bool {

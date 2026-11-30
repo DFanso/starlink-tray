@@ -240,6 +240,14 @@ impl AppState {
                 cx.quit();
             }
         }
+        // Keep the login item pointing at this copy of the app (it may have been moved or
+        // replaced). Debug builds leave it alone.
+        if !cfg!(debug_assertions)
+            && settings::start_at_login()
+            && let Err(e) = settings::set_start_at_login(true)
+        {
+            log::warn!("start-at-login refresh: {e:#}");
+        }
         this.update_tray();
 
         // Tray / menu events arrive on global channels; drain them on the UI thread.
