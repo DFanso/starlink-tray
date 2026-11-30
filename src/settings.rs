@@ -1,0 +1,147 @@
+//! Settings, cache, data directory, logging and start-at-login.
+
+use std::{
+    fs,
+    io::Write as _,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::usage::Usage;
+
+pub const APP_NAME: &str = "starlink-tray";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// How often to poll Starlink, in minutes.
+    pub refresh_minutes: u64,
+    /// Optional service line override (e.g. `SL-DF-...`). Auto-detected when empty.
+    pub service_line: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { refresh_minutes: 15, service_line: None }
+    }
+}
+
+/// Per-user data directory (`%LOCALAPPDATA%`, `~/Library/Application Support`, `~/.local/share`).
+pub fn data_dir() -> PathBuf {
+    let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join(APP_NAME);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Persistent browser profile shared by the hidden session webview and the sign-in window.
+pub fn webview_dir() -> PathBuf {
+    data_dir().join("webview")
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        data_dir().join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        match fs::read_to_string(Self::path()) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                log::warn!("settings.json is invalid ({e}); using defaults");
+                Self::default()
+            }),
+            Err(_) => {
+                let s = Self::default();
+                s.save();
+                s
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        if let Ok(text) = serde_json::to_string_pretty(self) {
+            let _ = fs::write(Self::path(), text);
+        }
+    }
+}
+
+pub fn load_cache() -> Option<Usage> {
+    let text = fs::read_to_string(data_dir().join("last-usage.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn save_cache(usage: &Usage) {
+    if let Ok(text) = serde_json::to_string(usage) {
+        let _ = fs::write(data_dir().join("last-usage.json"), text);
+    }
+}
+
+// ---------------------------------------------------------------- start at login
+
+fn auto_launch() -> anyhow::Result<auto_launch::AutoLaunch> {
+    let exe = std::env::current_exe()?;
+    Ok(auto_launch::AutoLaunchBuilder::new()
+        .set_app_name(APP_NAME)
+        .set_app_path(&exe.to_string_lossy())
+        .build()?)
+}
+
+pub fn start_at_login() -> bool {
+    auto_launch().and_then(|a| Ok(a.is_enabled()?)).unwrap_or(false)
+}
+
+pub fn set_start_at_login(enabled: bool) -> anyhow::Result<()> {
+    let a = auto_launch()?;
+    if enabled { a.enable()? } else { a.disable()? }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- logging
+
+struct FileLogger {
+    file: Mutex<fs::File>,
+}
+
+impl log::Log for FileLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+            || metadata.target().starts_with(env!("CARGO_CRATE_NAME"))
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let line = format!(
+            "{} {:5} {}: {}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            record.level(),
+            record.target(),
+            record.args()
+        );
+        if cfg!(debug_assertions) {
+            eprint!("{line}");
+        }
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+pub fn init_logging() {
+    static LOGGER: OnceLock<FileLogger> = OnceLock::new();
+    let path = data_dir().join("log.txt");
+    if fs::metadata(&path).map(|m| m.len() > 1024 * 1024).unwrap_or(false) {
+        let _ = fs::remove_file(&path);
+    }
+    let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(&path) else {
+        return;
+    };
+    let logger = LOGGER.get_or_init(|| FileLogger { file: Mutex::new(file) });
+    if log::set_logger(logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
+}

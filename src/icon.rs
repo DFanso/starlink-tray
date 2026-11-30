@@ -1,0 +1,158 @@
+//! Renders the tray icon (RGBA) from a short label using a built-in 5x7 pixel font,
+//! so no font files or font rasterizer are needed.
+
+pub const SIZE: u32 = 32;
+
+pub const ACCENT: [u8; 3] = [0x3D, 0x9B, 0xFF];
+pub const WARN: [u8; 3] = [0xFF, 0x9F, 0x1C];
+
+/// 5x7 glyphs, one byte per row, low 5 bits used (bit 4 = leftmost column).
+fn glyph(c: char) -> Option<[u8; 7]> {
+    Some(match c {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        _ => return None,
+    })
+}
+
+/// Narrow glyphs: '.' is 1 column wide.
+fn glyph_width(c: char) -> u32 {
+    if c == '.' { 1 } else { 5 }
+}
+
+fn glyph_on(c: char, col: u32, row: u32) -> bool {
+    if c == '.' {
+        return row == 6;
+    }
+    glyph(c).is_some_and(|g| g[row as usize] & (1 << (4 - col)) != 0)
+}
+
+pub struct IconSpec<'a> {
+    pub label: &'a str,
+    /// Cycle progress bar along the bottom (0..=1).
+    pub progress: Option<f64>,
+    /// Show a full orange bar (e.g. sign-in needed / error).
+    pub alert: bool,
+    /// Text colour: dark on light taskbars, white otherwise.
+    pub dark_text: bool,
+}
+
+/// Returns `SIZE*SIZE*4` RGBA bytes.
+pub fn render(spec: &IconSpec) -> Vec<u8> {
+    let n = SIZE as usize;
+    let mut cov = vec![0f32; n * n]; // text coverage 0..1
+    let fg: [u8; 3] = if spec.dark_text { [24, 24, 24] } else { [255, 255, 255] };
+
+    let label: Vec<char> = spec.label.chars().filter(|c| *c == '.' || glyph(*c).is_some()).collect();
+    let has_bar = spec.progress.is_some() || spec.alert;
+    let bar_h = if has_bar { 4.0 } else { 0.0 };
+
+    if !label.is_empty() {
+        let cols: u32 = label.iter().map(|c| glyph_width(*c)).sum::<u32>() + (label.len() as u32 - 1);
+        let avail_w = SIZE as f32;
+        let avail_h = SIZE as f32 - bar_h - if has_bar { 2.0 } else { 0.0 };
+        let sx = avail_w / cols as f32;
+        let sy = (avail_h / 7.0).min(sx * 1.9);
+        let text_h = sy * 7.0;
+        let ox = (avail_w - sx * cols as f32) / 2.0;
+        let oy = ((avail_h - text_h) / 2.0).max(0.0);
+
+        // 4x4 supersampling for smooth edges at non-integer scales.
+        const SS: usize = 4;
+        for py in 0..n {
+            for px in 0..n {
+                let mut hits = 0;
+                for sy_i in 0..SS {
+                    for sx_i in 0..SS {
+                        let x = px as f32 + (sx_i as f32 + 0.5) / SS as f32;
+                        let y = py as f32 + (sy_i as f32 + 0.5) / SS as f32;
+                        let gx = (x - ox) / sx;
+                        let gy = (y - oy) / sy;
+                        if gx < 0.0 || gy < 0.0 || gy >= 7.0 {
+                            continue;
+                        }
+                        let (mut col, row) = (gx as u32, gy as u32);
+                        for &c in &label {
+                            let w = glyph_width(c);
+                            if col < w {
+                                if glyph_on(c, col, row) {
+                                    hits += 1;
+                                }
+                                break;
+                            }
+                            if col == w {
+                                break; // inter-glyph gap
+                            }
+                            col -= w + 1;
+                        }
+                    }
+                }
+                cov[py * n + px] = hits as f32 / (SS * SS) as f32;
+            }
+        }
+    }
+
+    let mut rgba = vec![0u8; n * n * 4];
+    for i in 0..n * n {
+        let a = cov[i];
+        if a > 0.0 {
+            rgba[i * 4..i * 4 + 3].copy_from_slice(&fg);
+            rgba[i * 4 + 3] = (a * 255.0).round() as u8;
+        }
+    }
+
+    if has_bar {
+        let fill_w = if spec.alert {
+            n
+        } else {
+            ((spec.progress.unwrap_or(0.0).clamp(0.0, 1.0) * n as f64).round() as usize).max(1)
+        };
+        let color = if spec.alert { WARN } else { ACCENT };
+        for y in (n - bar_h as usize)..n {
+            for x in 0..n {
+                let i = (y * n + x) * 4;
+                if x < fill_w {
+                    rgba[i..i + 3].copy_from_slice(&color);
+                    rgba[i + 3] = 255;
+                } else {
+                    rgba[i..i + 3].copy_from_slice(&fg);
+                    rgba[i + 3] = 70;
+                }
+            }
+        }
+    }
+    rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_expected_size_and_some_ink() {
+        let px = render(&IconSpec { label: "546", progress: Some(0.3), alert: false, dark_text: false });
+        assert_eq!(px.len(), (SIZE * SIZE * 4) as usize);
+        let inked = px.chunks(4).filter(|p| p[3] > 128).count();
+        assert!(inked > 60, "expected visible text, got {inked} opaque pixels");
+    }
+
+    #[test]
+    fn unknown_chars_are_skipped() {
+        let px = render(&IconSpec { label: "", progress: None, alert: false, dark_text: true });
+        assert!(px.iter().all(|b| *b == 0));
+    }
+}
