@@ -10,12 +10,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: write
+
 jobs:
   linux:
     name: linux-x64 (self-hosted)
     runs-on: [self-hosted, Linux, starlink-tray]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install system dependencies
         run: |
@@ -46,10 +49,20 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: starlink-tray-linux-x64
           path: target/release/starlink-tray
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cp target/release/starlink-tray starlink-tray-linux-x64
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: starlink-tray-linux-x64
+          generate_release_notes: true
 
   # GitHub-hosted builds. Enable by setting the repository variable HOSTED_RUNNERS=true
   # (needs Actions minutes on the account).
@@ -68,12 +81,20 @@ jobs:
             bin: starlink-tray
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: starlink-tray-${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: cp target/release/${{ matrix.bin }} starlink-tray-${{ matrix.name }}${{ runner.os == 'Windows' && '.exe' || '' }}
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: starlink-tray-${{ matrix.name }}*

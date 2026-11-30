@@ -3,6 +3,7 @@
 
 mod app;
 mod icon;
+mod instance;
 mod popup;
 mod session;
 mod settings;
@@ -14,6 +15,12 @@ mod usage;
 fn main() {
     settings::init_logging();
     log::info!("starting {} {}", settings::APP_NAME, env!("CARGO_PKG_VERSION"));
+
+    // Only one tray per user: a second launch asks the running one to show its popup.
+    let Some(_instance) = instance::acquire() else {
+        log::info!("already running; asked the existing instance to show its popup");
+        return;
+    };
 
     // gpui-webview: WebView2 does not render inside DirectComposition windows.
     #[cfg(windows)]
@@ -29,6 +36,18 @@ fn main() {
 
     app.with_assets(gpui_kit::assets::Assets).run(|cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        hide_dock_icon();
         app::AppState::start(cx);
     });
+}
+
+/// A menu-bar app should not have a Dock icon or app menu.
+#[cfg(target_os = "macos")]
+fn hide_dock_icon() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    }
 }

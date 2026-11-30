@@ -171,6 +171,9 @@ impl AppState {
     }
 
     fn poll_tray(&mut self, cx: &mut Context<Self>) {
+        if crate::instance::show_requested() && self.popup.is_none() {
+            self.toggle_popup(cx);
+        }
         let Some(tray) = &self.tray else { return };
         for action in tray.poll() {
             match action {

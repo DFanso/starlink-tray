@@ -7,17 +7,27 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
 [`gpui-webview`](https://crates.io/crates/gpui-webview) (wry) and
 [`tray-icon`](https://crates.io/crates/tray-icon).
 
-- Tray icon shows the GB used this cycle, plus a thin bar showing how far through the cycle you are
-  (macOS shows the usage as text next to the menu-bar icon).
-- Click the icon (or **Show usage** in its menu) for a flyout with today's usage, the daily
-  average, a projection for the cycle and a per-day chart.
-- Refreshes every 15 minutes (configurable), and on demand.
+- Tray icon is the Starlink logo with a status dot: orange when sign-in is needed or the dish
+  reports alerts / an outage, red when the dish is offline. **Show GB on tray icon** in the menu
+  swaps it for the GB used this cycle (macOS / Linux show the usage as text next to the icon).
+- Click the icon (or **Show usage** in its menu) for a flyout with:
+  - data used this cycle, today, daily average, projection, a per-day chart and cycle progress;
+  - dish status: online / offline, latency, ping drop, obstruction, uptime, current throughput,
+    Wi-Fi clients and software version;
+  - active dish / router alerts and Starlink outages;
+  - service-line nickname, plan and subscription state.
+- Refreshes every 15 minutes (configurable), when the flyout opens, and on demand.
+- Only one instance runs; launching it again opens the flyout of the running one.
 
 ## How it gets the data
 
-Starlink has no public usage API. The account website loads usage from
-`/api/telemetryagg/v1/data-usage/account/{account}/service-line/{line}/annotated`, authenticated
-with httpOnly session cookies from its web sign-in.
+Starlink has no public usage API. The account website loads its data from these endpoints,
+authenticated with httpOnly session cookies from its web sign-in:
+
+- usage: `/api/telemetryagg/v1/data-usage/account/{account}/service-line/{line}/annotated`
+- service line (nickname, plan, devices): `/api/webagg/v2/accounts/service-line/{line}`
+- dish / router telemetry: `POST /api/device-data/cache/v1/telemetry/external`
+- outages: `/api/webagg/v1/public/outages`
 
 So the app keeps a real system webview (WebView2 / WKWebView / WebKitGTK) with its own persistent
 profile in a hidden window, and runs `fetch()` inside it. The first time you start it, or whenever
@@ -50,8 +60,10 @@ Requirements:
   GNOME needs the AppIndicator extension to show tray icons. AppIndicator icons can't receive
   clicks, so use **Show usage** in the icon's menu.
 
-CI builds Windows, macOS and Linux binaries on every push. They're available as workflow
-artifacts.
+CI builds the Linux binary on a self-hosted runner (labels `self-hosted, Linux, starlink-tray`)
+on every push; it's available as a workflow artifact. Windows and macOS builds run on
+GitHub-hosted runners when the repository variable `HOSTED_RUNNERS` is `true`. Pushing a `v*` tag
+attaches the binaries to a GitHub release.
 
 ## Files
 
@@ -61,8 +73,9 @@ artifacts.
 | macOS | `~/Library/Application Support/starlink-tray` |
 | Linux | `~/.local/share/starlink-tray` |
 
-- `settings.json`: `refresh_minutes` (default 15), `service_line` (optional override)
-- `last-usage.json`: last result, shown immediately on start-up
+- `settings.json`: `refresh_minutes` (default 15), `service_line` (optional override),
+  `icon_shows_usage`
+- `last-snapshot.json`: last result, shown immediately on start-up
 - `log.txt`: log
 - `webview/`: the browser profile holding the Starlink session (delete it to sign out)
 
@@ -72,5 +85,5 @@ XDG autostart).
 ## Notes
 
 - Usage is bucketed by UTC day, like on starlink.com.
-- On macOS, running the bare binary shows a Dock icon. Bundle it with `LSUIElement` set to hide
-  that.
+- On macOS the app switches itself to an accessory app, so it has no Dock icon (untested so far:
+  there's no macOS runner yet).

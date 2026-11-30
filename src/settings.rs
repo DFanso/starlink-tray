@@ -114,12 +114,18 @@ impl log::Log for FileLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
+        let message = record.args().to_string();
+        // wry builds WebView2 synchronously with a nested message loop, during which GPUI
+        // reports (harmless) re-entrancy errors for every frame. Keep them out of the log.
+        if message.contains("RefCell already borrowed") {
+            return;
+        }
         let line = format!(
             "{} {:5} {}: {}\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             record.level(),
             record.target(),
-            record.args()
+            message
         );
         if cfg!(debug_assertions) {
             eprint!("{line}");
