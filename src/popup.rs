@@ -60,15 +60,21 @@ impl Popup {
             // Behave like a flyout: close as soon as focus goes elsewhere.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
-                    this.state.update(cx, |s, _| s.popup_closed_at = Some(Instant::now()));
-                    window.remove_window();
+                    this.close(window, cx);
                 }
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
             }),
         ];
+        #[cfg(windows)]
+        win_focus::watch(window, cx);
         Self { state, _subscriptions: subscriptions }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, _| s.popup_closed_at = Some(Instant::now()));
+        window.remove_window();
     }
 
     fn days(usage: &Usage) -> Vec<Day> {
@@ -282,5 +288,51 @@ impl Render for Popup {
             .child(header)
             .child(body)
             .children(status_row)
+    }
+}
+
+/// GPUI activates new windows with `SetActiveWindow`, which does not make a window opened by a
+/// background (tray) app the foreground window, so Windows never reports it losing focus.
+/// Bring the popup to the foreground and close it once anything else takes the foreground.
+#[cfg(windows)]
+mod win_focus {
+    use std::time::Duration;
+
+    use gpui_kit::*;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow},
+    };
+
+    use super::Popup;
+
+    fn hwnd(window: &Window) -> Option<HWND> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as _)),
+            _ => None,
+        }
+    }
+
+    pub fn watch(window: &mut Window, cx: &mut Context<Popup>) {
+        let Some(hwnd) = hwnd(window) else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            // Let the window finish showing, then take the foreground (allowed right after the
+            // user clicked our tray icon).
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let initial = unsafe {
+                let _ = SetForegroundWindow(hwnd);
+                GetForegroundWindow()
+            };
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let current = unsafe { GetForegroundWindow() };
+                if current != initial && current != hwnd {
+                    let _ = this.update_in(cx, |this, window, cx| this.close(window, cx));
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 }

@@ -7398,6 +7398,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tray-icon",
+ "windows 0.62.2",
  "winreg",
  "x11",
 ]

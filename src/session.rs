@@ -285,8 +285,8 @@ pub fn is_signed_in(r: &FetchResult) -> bool {
 /// GPUI maps every new window on Linux; unmap the session window so it stays invisible.
 #[cfg(target_os = "linux")]
 fn linux_hide(window: &Window) {
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-    let Ok(handle) = window.window_handle() else { return };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
     let xid = match handle.as_raw() {
         RawWindowHandle::Xcb(h) => h.window.get() as std::ffi::c_ulong,
         RawWindowHandle::Xlib(h) => h.window,
