@@ -12,7 +12,7 @@ use crate::{
     dish,
     pinger::slot_offset,
     popup::{compass, section},
-    sky::{MIN_USABLE_EL, Sky},
+    sky::{MIN_USABLE_EL, SatPos, Sky, TRAIL_FROM_S, TRAIL_TO_S},
 };
 
 const PLOT: f32 = 520.0;
@@ -94,6 +94,62 @@ pub(crate) fn sky_tab(
             let dt = computed_at.map_or(0.0, |t| {
                 ((Utc::now() - t).num_milliseconds() as f64 / 1000.0).clamp(0.0, 2.0)
             });
+
+            // The satellite under the pointer, if any.
+            let mouse = window.mouse_position();
+            let hovered = hitbox
+                .is_hovered(window)
+                .then(|| {
+                    sats.iter()
+                        .filter_map(|s| {
+                            let (az, el) = s.ahead(dt);
+                            (el > 0.0).then(|| (s, at(az, el)))
+                        })
+                        .map(|(s, pt)| {
+                            let (dx, dy) = (f32::from(pt.x - mouse.x), f32::from(pt.y - mouse.y));
+                            (s, pt, dx * dx + dy * dy)
+                        })
+                        .filter(|(_, _, d2)| *d2 <= 12.0 * 12.0)
+                        .min_by(|a, b| a.2.total_cmp(&b.2))
+                })
+                .flatten();
+
+            // Trails: where each usable satellite is heading over the next minute; the full
+            // three-minute path for the connected and the hovered one.
+            let trail =
+                |window: &mut Window, s: &SatPos, from: i32, to: i32, color: Hsla, width: f32| {
+                    let mut path = PathBuilder::stroke(px(width));
+                    let mut started = false;
+                    for &(k, az, el) in s.trail.iter().filter(|(k, ..)| (from..=to).contains(k)) {
+                        // Anchor the segment that starts "now" to the gliding dot.
+                        let (az, el) = if k == 0 { s.ahead(dt) } else { (az, el) };
+                        if el <= 0.0 {
+                            started = false;
+                            continue;
+                        }
+                        if started {
+                            path.line_to(at(az, el));
+                        } else {
+                            path.move_to(at(az, el));
+                            started = true;
+                        }
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                };
+            for s in sats.iter().filter(|s| s.el >= MIN_USABLE_EL) {
+                trail(window, s, 0, 60, gold.opacity(0.28), 1.0);
+            }
+            if let Some(s) = &serving_pos {
+                trail(window, s, TRAIL_FROM_S, 0, gold.opacity(0.45), 2.0);
+                trail(window, s, 0, TRAIL_TO_S, gold.opacity(0.9), 2.0);
+            }
+            if let Some((s, _, _)) = hovered {
+                trail(window, s, TRAIL_FROM_S, 0, fg.opacity(0.35), 1.5);
+                trail(window, s, 0, TRAIL_TO_S, fg.opacity(0.8), 1.5);
+            }
+
             for s in &sats {
                 let (az, el) = s.ahead(dt);
                 if el <= 0.0 {
@@ -150,21 +206,8 @@ pub(crate) fn sky_tab(
             }
 
             // Hover: name the satellite nearest the pointer.
-            let mouse = window.mouse_position();
-            if hitbox.is_hovered(window) {
-                let nearest = sats
-                    .iter()
-                    .filter_map(|s| {
-                        let (az, el) = s.ahead(dt);
-                        (el > 0.0).then(|| (s, at(az, el)))
-                    })
-                    .map(|(s, pt)| {
-                        let (dx, dy) = (f32::from(pt.x - mouse.x), f32::from(pt.y - mouse.y));
-                        (s, pt, dx * dx + dy * dy)
-                    })
-                    .filter(|(_, _, d2)| *d2 <= 12.0 * 12.0)
-                    .min_by(|a, b| a.2.total_cmp(&b.2));
-                if let Some((s, pt, _)) = nearest {
+            {
+                if let Some((s, pt, _)) = hovered {
                     let (az, el) = s.ahead(dt);
                     window.paint_quad(
                         fill(
@@ -247,7 +290,8 @@ pub(crate) fn sky_tab(
                 )),
         )
         .child(div().child(format!("{} tracked", sky.tracked)))
-        .child(div().child("+ dish pointing"));
+        .child(div().child("+ dish pointing"))
+        .child(div().child("lines: next minute"));
 
     let left = card(p)
         .flex_none()

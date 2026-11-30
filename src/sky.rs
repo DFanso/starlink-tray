@@ -26,6 +26,9 @@ const GP_URL: &str = "https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink
 const REFRESH: Duration = Duration::from_secs(4 * 3600);
 /// After a failed download (Celestrak answers 403 until it has newer data than you last got).
 const RETRY: Duration = Duration::from_secs(30 * 60);
+/// Satellite trails: from this many seconds ago to this many ahead.
+pub const TRAIL_FROM_S: i32 = -60;
+pub const TRAIL_TO_S: i32 = 120;
 /// Starlink dishes only use satellites above roughly this elevation.
 pub const MIN_USABLE_EL: f64 = 25.0;
 
@@ -47,6 +50,9 @@ pub struct SatPos {
     /// Apparent motion (degrees per second), so the sky view can glide between updates.
     pub az_rate: f64,
     pub el_rate: f64,
+    /// Path across the sky: (seconds from now, azimuth, elevation), from a minute ago to two
+    /// minutes ahead in 10 s steps.
+    pub trail: Vec<(i32, f64, f64)>,
 }
 
 impl SatPos {
@@ -181,6 +187,13 @@ impl Tracker {
                         p.az_rate = (q.az - p.az + 540.0).rem_euclid(360.0) - 180.0;
                         p.el_rate = q.el - p.el;
                     }
+                    p.trail = (TRAIL_FROM_S..=TRAIL_TO_S)
+                        .step_by(10)
+                        .filter_map(|k| {
+                            let q = position(s, &obs, now + chrono::Duration::seconds(k as i64))?;
+                            Some((k, q.az, q.el))
+                        })
+                        .collect();
                     Some(p)
                 })
                 .collect();
@@ -328,6 +341,7 @@ fn position(s: &Sat, obs: &Observer, t: DateTime<Utc>) -> Option<SatPos> {
         alt_km,
         az_rate: 0.0,
         el_rate: 0.0,
+        trail: Vec::new(),
     })
 }
 

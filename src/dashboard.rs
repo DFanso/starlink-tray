@@ -30,6 +30,8 @@ const SKY_TAB: usize = 2;
 pub struct Dashboard {
     state: Entity<AppState>,
     tab: usize,
+    /// The window has focus: animate the Sky tab at full rate only then.
+    focused: bool,
     logo: Arc<Image>,
     _subscriptions: Vec<Subscription>,
 }
@@ -104,7 +106,10 @@ impl Dashboard {
                     .await;
                 tick = tick.wrapping_add(1);
                 let alive = this.update(cx, |this, cx| {
-                    if this.tab == SKY_TAB || tick.is_multiple_of(20) {
+                    let sky_rate = if this.focused { 1 } else { 5 };
+                    if (this.tab == SKY_TAB && tick.is_multiple_of(sky_rate))
+                        || tick.is_multiple_of(20)
+                    {
                         cx.notify();
                     }
                 });
@@ -122,6 +127,7 @@ impl Dashboard {
                 .and_then(|t| TABS.iter().position(|x| x.eq_ignore_ascii_case(&t)))
                 .unwrap_or(0),
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_48_PNG.to_vec())),
+            focused: true,
             _subscriptions: subscriptions,
         }
     }
@@ -228,7 +234,8 @@ fn series(v: &[f32], buckets: usize) -> Vec<Point> {
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focused = window.is_window_active();
         let theme = cx.theme();
         let p = Palette {
             fg: theme.foreground,
