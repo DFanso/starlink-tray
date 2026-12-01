@@ -128,10 +128,14 @@ impl AppState {
     pub fn start(cx: &mut App) {
         let state = cx.new(AppState::new);
         cx.set_global(Global(state.clone()));
-        if crate::demo::mode().is_none()
-            && crate::instance::requested() == crate::instance::Request::Dashboard
-        {
-            state.update(cx, |s, cx| s.open_dashboard(cx));
+        if crate::demo::mode().is_none() {
+            match crate::instance::requested() {
+                crate::instance::Request::Dashboard => {
+                    state.update(cx, |s, cx| s.open_dashboard(cx))
+                }
+                crate::instance::Request::SignIn => state.update(cx, |s, cx| s.open_sign_in(cx)),
+                crate::instance::Request::Popup => {}
+            }
         }
     }
 
@@ -431,6 +435,7 @@ impl AppState {
         match crate::instance::take_request() {
             Some(crate::instance::Request::Popup) if self.popup.is_none() => self.toggle_popup(cx),
             Some(crate::instance::Request::Dashboard) => self.open_dashboard(cx),
+            Some(crate::instance::Request::SignIn) => self.open_sign_in(cx),
             _ => {}
         }
         let Some(tray) = &self.tray else { return };
@@ -803,50 +808,58 @@ impl AppState {
             return;
         }
         let state = cx.entity();
-        cx.defer(move |cx| {
-            let (handle, mut loads) = match SignIn::open(cx) {
-                Ok(v) => v,
-                Err(e) => {
-                    log::error!("sign-in window failed: {e:#}");
-                    return;
-                }
-            };
-            state.update(cx, |s, _| s.sign_in = Some(handle));
+        // Build the webview from a task of its own, never from inside another window's event
+        // handler (e.g. the popup's Sign in button): creating a WebView2 pumps Windows messages,
+        // and a GPUI task that runs in that nested loop while the handler holds the app panics,
+        // which aborts the whole process.
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            cx.update(|cx| open_sign_in_window(state, cx));
+        })
+        .detach();
+    }
+}
 
-            // Watch the sign-in window; once it lands on an account page, check the session.
-            cx.spawn(async move |cx| {
-                while let Some(url) = loads.next().await {
-                    if !url.starts_with(&format!("{ORIGIN}/account")) {
-                        continue;
-                    }
-                    let Some(session) = state.read_with(cx, |s, _| s.session.clone()) else {
-                        break;
-                    };
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1500))
-                        .await;
-                    let signed_in = Session::fetch(
-                        &session,
-                        "/api/auth/auth/user",
-                        Duration::from_secs(10),
-                        cx,
-                    )
+fn open_sign_in_window(state: Entity<AppState>, cx: &mut App) {
+    let (handle, mut loads) = match SignIn::open(cx) {
+        Ok(v) => v,
+        Err(e) => {
+            log::error!("sign-in window failed: {e:#}");
+            return;
+        }
+    };
+    state.update(cx, |s, _| s.sign_in = Some(handle));
+
+    // Watch the sign-in window; once it lands on an account page, check the session.
+    cx.spawn(async move |cx| {
+        while let Some(url) = loads.next().await {
+            if !url.starts_with(&format!("{ORIGIN}/account")) {
+                continue;
+            }
+            let Some(session) = state.read_with(cx, |s, _| s.session.clone()) else {
+                break;
+            };
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let signed_in =
+                Session::fetch(&session, "/api/auth/auth/user", Duration::from_secs(10), cx)
                     .await
                     .map(|r| is_signed_in(&r))
                     .unwrap_or(false);
-                    if signed_in {
-                        log::info!("signed in");
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
-                        break;
-                    }
-                }
-                // Window closed by the user, or signed in.
-                state.update(cx, |s, cx| {
-                    s.sign_in = None;
-                    s.refresh(cx);
-                });
-            })
-            .detach();
+            if signed_in {
+                log::info!("signed in");
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                break;
+            }
+        }
+        // Window closed by the user, or signed in.
+        state.update(cx, |s, cx| {
+            s.sign_in = None;
+            s.refresh(cx);
         });
-    }
+    })
+    .detach();
 }

@@ -1,5 +1,6 @@
 //! Single-instance guard: the first instance listens on a fixed loopback port; later launches
-//! connect to it (asking it to show its popup, or the dashboard with `--dashboard`) and exit.
+//! connect to it (asking it to show its popup, the dashboard with `--dashboard`, or the sign-in
+//! window with `--sign-in`) and exit.
 
 use std::{
     io::{Read as _, Write as _},
@@ -11,11 +12,13 @@ use std::{
 const PORT: u16 = 47_613;
 const SHOW: &[u8] = b"starlink-tray:show";
 const DASHBOARD: &[u8] = b"starlink-tray:dashboard";
+const SIGN_IN: &[u8] = b"starlink-tray:sign-in";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
     Popup = 1,
     Dashboard = 2,
+    SignIn = 3,
 }
 
 static PENDING: AtomicU8 = AtomicU8::new(0);
@@ -24,6 +27,8 @@ static PENDING: AtomicU8 = AtomicU8::new(0);
 pub fn requested() -> Request {
     if std::env::args().any(|a| a == "--dashboard") {
         Request::Dashboard
+    } else if std::env::args().any(|a| a == "--sign-in") {
+        Request::SignIn
     } else {
         Request::Popup
     }
@@ -45,6 +50,7 @@ pub fn acquire(request: Request) -> Option<TcpListener> {
                     let request = match &buf[..n] {
                         m if m == SHOW => Request::Popup,
                         m if m == DASHBOARD => Request::Dashboard,
+                        m if m == SIGN_IN => Request::SignIn,
                         _ => continue,
                     };
                     PENDING.store(request as u8, Ordering::SeqCst);
@@ -57,10 +63,10 @@ pub fn acquire(request: Request) -> Option<TcpListener> {
                 &(Ipv4Addr::LOCALHOST, PORT).into(),
                 Duration::from_secs(2),
             ) {
-                let _ = s.write_all(if request == Request::Dashboard {
-                    DASHBOARD
-                } else {
-                    SHOW
+                let _ = s.write_all(match request {
+                    Request::Popup => SHOW,
+                    Request::Dashboard => DASHBOARD,
+                    Request::SignIn => SIGN_IN,
                 });
                 None
             } else {
@@ -77,6 +83,7 @@ pub fn take_request() -> Option<Request> {
     match PENDING.swap(0, Ordering::SeqCst) {
         1 => Some(Request::Popup),
         2 => Some(Request::Dashboard),
+        3 => Some(Request::SignIn),
         _ => None,
     }
 }

@@ -104,10 +104,19 @@ pub async fn get_usage(
     let path = format!(
         "/api/telemetryagg/v1/data-usage/account/{account_id}/service-line/{service_line}/annotated"
     );
-    let r = Session::fetch(session, &path, TIMEOUT, cx).await?;
+    let mut r = Session::fetch(session, &path, TIMEOUT, cx).await?;
     network_error(r.status, &r.body)?;
     if matches!(r.status, 401 | 403) {
-        return Ok(Outcome::SignInRequired);
+        // The API token can expire while the login itself is still good: let the account page
+        // renew it and try once more before asking the user to sign in.
+        if !Session::try_silent_renew(session, cx).await? {
+            return Ok(Outcome::SignInRequired);
+        }
+        r = Session::fetch(session, &path, TIMEOUT, cx).await?;
+        network_error(r.status, &r.body)?;
+        if matches!(r.status, 401 | 403) {
+            return Ok(Outcome::SignInRequired);
+        }
     }
     if !r.is_json_ok() {
         bail!("usage request failed (HTTP {})", r.status);

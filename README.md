@@ -65,7 +65,7 @@ Built with Rust, [GPUI](https://gpui.rs) via [GPUI Kit](https://github.com/longb
   your Downloads folder.
 - Refreshes every 15 minutes (configurable), when the flyout opens, and on demand.
 - Only one instance runs; launching it again opens the flyout (or, with `--dashboard`, the
-  dashboard) of the running one.
+  dashboard, and with `--sign-in` the sign-in window) of the running one.
 
 ## How it gets the data
 

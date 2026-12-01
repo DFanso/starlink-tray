@@ -24,6 +24,16 @@ mod usage;
 
 fn main() {
     settings::init_logging();
+    // A panic inside a window or webview callback aborts the process, and a tray app has no
+    // console for the message: put it in the log.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!(
+            "panic: {info}\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
+        default_hook(info);
+    }));
     log::info!(
         "starting {} {}",
         settings::APP_NAME,
