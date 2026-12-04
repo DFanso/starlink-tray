@@ -148,3 +148,8 @@ XDG autostart).
 - On macOS the app switches itself to an accessory app, so it has no Dock icon. The menu-bar icon
   is a template image (it follows the bar's colour) except while a status dot is showing, when it's
   drawn in colour so the orange / red dot stays visible.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
