@@ -152,10 +152,13 @@ fn popup_bounds(cx: &App) -> Bounds<Pixels> {
         return Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
     };
     let area = display.visible_bounds();
-    // Content scrolls, so fit short screens.
-    let size = size(px(WIDTH), px(HEIGHT).min(area.size.height - px(24.)));
-    let margin = px(12.);
     let (inset_top, inset_right) = bar_insets();
+    // Content scrolls, so fit short screens (below any top bar).
+    let size = size(
+        px(WIDTH),
+        px(HEIGHT).min(area.size.height - px(24.) - inset_top),
+    );
+    let margin = px(12.);
     let x = area.origin.x + area.size.width - size.width - margin - inset_right;
     let y = if cfg!(target_os = "windows") {
         area.origin.y + area.size.height - size.height - margin
