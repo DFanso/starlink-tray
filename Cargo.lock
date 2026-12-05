@@ -7541,6 +7541,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-webview",
+ "gtk",
  "lb-wry",
  "log",
  "netdev",

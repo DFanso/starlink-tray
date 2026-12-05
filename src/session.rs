@@ -108,6 +108,8 @@ fn build_webview(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<WebView> {
+    #[cfg(target_os = "linux")]
+    init_gtk()?;
     WEB_CONTEXT.with_borrow_mut(|context| {
         let ipc = bridge.clone();
         let load = bridge.clone();
@@ -335,6 +337,19 @@ impl Session {
 /// `/api/auth/auth/user` answers 200 with a non-JSON body when signed out.
 pub fn is_signed_in(r: &FetchResult) -> bool {
     r.is_json_ok() && r.body.contains("\"accountId\"")
+}
+
+/// The shared `WebContext` touches WebKit before gpui-webview starts GTK (it only does that when
+/// a webview is built), and WebKit panics if GTK isn't running yet. Start it the same way
+/// gpui-webview does; it sees GTK is up and just drives its main loop.
+#[cfg(target_os = "linux")]
+fn init_gtk() -> Result<()> {
+    if !gtk::is_initialized_main_thread() {
+        // Wry downcasts the default GDK display to X11.
+        gtk::gdk::set_allowed_backends("x11");
+        gtk::init().map_err(|e| anyhow!("GTK init failed: {e}"))?;
+    }
+    Ok(())
 }
 
 /// GPUI maps every new window on Linux; unmap the session window so it stays invisible.
