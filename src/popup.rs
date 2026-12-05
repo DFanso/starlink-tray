@@ -42,7 +42,17 @@ impl Popup {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(popup_bounds(cx))),
             titlebar: None,
-            kind: WindowKind::PopUp,
+            // On X11 a PopUp is an override-redirect notification window, which a Wayland
+            // compositor's XWayland never focuses, so it couldn't be clicked or close on focus
+            // loss. A Dialog is managed and floats.
+            kind: if cfg!(target_os = "linux") {
+                WindowKind::Dialog
+            } else {
+                WindowKind::PopUp
+            },
+            // WM_CLASS on X11. Omarchy refuses focus to floating XWayland windows with no class
+            // and no title.
+            app_id: Some(crate::settings::APP_NAME.to_string()),
             focus: true,
             show: true,
             is_movable: false,
@@ -145,13 +155,48 @@ fn popup_bounds(cx: &App) -> Bounds<Pixels> {
     // Content scrolls, so fit short screens.
     let size = size(px(WIDTH), px(HEIGHT).min(area.size.height - px(24.)));
     let margin = px(12.);
-    let x = area.origin.x + area.size.width - size.width - margin;
+    let (inset_top, inset_right) = bar_insets();
+    let x = area.origin.x + area.size.width - size.width - margin - inset_right;
     let y = if cfg!(target_os = "windows") {
         area.origin.y + area.size.height - size.height - margin
     } else {
-        area.origin.y + margin
+        area.origin.y + margin + inset_top
     };
     Bounds::new(point(x, y), size)
+}
+
+/// Space reserved by panels at the top and right of the screen.
+///
+/// XWayland sets no `_NET_WORKAREA`, so on Linux `visible_bounds()` is the whole screen and the
+/// popup would sit under a top bar. Hyprland reports each monitor's reserved area; it is in
+/// logical pixels, and X11 windows here are unscaled, so scale it up. Takes the largest across
+/// monitors (the popup's display isn't mapped to a Hyprland monitor).
+#[cfg(target_os = "linux")]
+fn bar_insets() -> (Pixels, Pixels) {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return (px(0.), px(0.));
+    }
+    let Ok(out) = std::process::Command::new("hyprctl")
+        .args(["monitors", "-j"])
+        .output()
+    else {
+        return (px(0.), px(0.));
+    };
+    let monitors: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let (mut top, mut right) = (0f64, 0f64);
+    for m in &monitors {
+        let scale = m["scale"].as_f64().unwrap_or(1.0);
+        // [left, top, right, bottom]
+        let reserved = |i: usize| m["reserved"][i].as_f64().unwrap_or(0.0) * scale;
+        top = top.max(reserved(1));
+        right = right.max(reserved(2));
+    }
+    (px(top.ceil() as f32), px(right.ceil() as f32))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bar_insets() -> (Pixels, Pixels) {
+    (px(0.), px(0.))
 }
 
 /// Small caps section label.

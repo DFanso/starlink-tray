@@ -224,7 +224,7 @@ impl Tray {
             Health::Unknown => None,
         };
 
-        // Text next to the icon (macOS menu bar, Linux AppIndicator label).
+        // Text next to the icon (macOS menu bar; the SNI title on Linux, which some panels show).
         if cfg!(any(target_os = "macos", target_os = "linux")) {
             let title = match (&data.usage, status) {
                 (_, Status::SignInRequired) => "Sign in".to_string(),
